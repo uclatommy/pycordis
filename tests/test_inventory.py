@@ -194,6 +194,8 @@ SNIPPETS = [
         "  it.each([{ code: 'E1', n: 2 }])('o $code $n', () => {})\n"
         "  it.runIf(process.platform === 'win32')('win', () => {})\n"
         "  it.runIf(ok).each(['p', 'q'])('both %s', () => {})\n"
+        "  it.skipIf(process.platform === 'win32')('posix', () => {})\n"
+        "  it.skipIf(ok).each(['p', 'q'])('skip %s', () => {})\n"
         "})\n",
         {
             "a.spec.ts::T::r (undefined)": "case",
@@ -205,9 +207,12 @@ SNIPPETS = [
             "a.spec.ts::T::win": "case",
             "a.spec.ts::T::both p": "case",
             "a.spec.ts::T::both q": "case",
+            "a.spec.ts::T::posix": "case",
+            "a.spec.ts::T::skip p": "case",
+            "a.spec.ts::T::skip q": "case",
             "tests/a.spec.ts:<rest>": "rest",
         },
-        id="it-each-undefined-array-object-rows-and-run-if",
+        id="it-each-undefined-array-object-rows-run-if-and-skip-if",
     ),
     pytest.param(
         "src/a.ts",
@@ -294,6 +299,8 @@ def test_scanner_rejects_it_each_table_that_is_not_a_literal(table: str) -> None
         "it.runIf",
         "it.each",
         "it.runIf(ok)(title, () => {})",
+        "it.skipIf(ok)",
+        "it.skipIf(ok)(title, () => {})",
         "it.each([{ a: 1 }])('$b', () => {})",
         "it.each([{ a: 1 }])('%s', () => {})",
         "it.each([{ a: 1 }])('no key', () => {})",

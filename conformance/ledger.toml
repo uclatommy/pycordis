@@ -14,7 +14,7 @@
 # after the review of the upstream item.
 
 [inventory]
-packages = ["loader", "timer", "hmr"]
+packages = ["loader", "timer", "hmr", "fs", "fs-node"]
 
 [contract]
 pending = []
@@ -5525,4 +5525,598 @@ status = "diverged"
 hash = "b9118ee060aec5258b7cd24e94e3f7701f32880f458c55b82abbb90715d2d48e"
 divergence = "hmr-watch"
 note = "The host watches files and calls `reconcile` with the changed paths."
+
+[items."fs-node/file.spec.ts::NodeFs::access::rejects a missing file"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::access::rejects a read-only file"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::access::resolves for a writable file"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::file::closes the file when a read is cancelled before the file is opened"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::file::does not create the parent directory"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::file::fails to read a directory"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::file::fails to read a missing file with the location"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::file::fails to read or write a location named with a trailing separator"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::file::performs no I/O when the reference is created"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::file::reads the current content"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::file::rejects a write with the error of the stream"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::file::streams a content larger than a chunk"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::file::writes a file, creating it if it is missing"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::location::does not apply an operation on a directory location to a file"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::location::rejects a file URL with a host"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::remove::fails on a missing location unless forced"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::remove::fails on a non-empty directory"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::remove::keeps a link to a file named with a trailing separator"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::remove::removes a file"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::remove::removes a link named with a trailing separator without its target"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::remove::removes a link without its target"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::remove::removes an empty directory"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::rename::does not replace the target of a link named with a trailing separator"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::rename::fails on a missing source"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::rename::fails on a non-empty directory"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::rename::renames a link named with a trailing separator without its target"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::rename::replaces an existing file"]
+status = "pending"
+
+[items."fs-node/file.spec.ts::NodeFs::rename::requires a directory for a trailing separator of the destination"]
+status = "pending"
+
+[items."fs-node/message:InvalidPath"]
+status = "pending"
+
+[items."fs-node/message:IsADirectory"]
+status = "pending"
+
+[items."fs-node/message:NotADirectory"]
+status = "pending"
+
+[items."fs-node/message:filter entry {} leads outside the watched directory"]
+status = "pending"
+
+[items."fs-node/src/error.ts:<rest>"]
+status = "pending"
+
+[items."fs-node/src/error.ts:Operation"]
+status = "pending"
+
+[items."fs-node/src/error.ts:getCode"]
+status = "pending"
+
+[items."fs-node/src/error.ts:toFsError"]
+status = "pending"
+
+[items."fs-node/src/index.ts:<rest>"]
+status = "pending"
+
+[items."fs-node/src/index.ts:CHUNK_SIZE"]
+status = "pending"
+
+[items."fs-node/src/index.ts:NodeFs"]
+status = "pending"
+
+[items."fs-node/src/index.ts:NodeFs.access"]
+status = "pending"
+
+[items."fs-node/src/index.ts:NodeFs.constructor"]
+status = "pending"
+
+[items."fs-node/src/index.ts:NodeFs.read"]
+status = "pending"
+
+[items."fs-node/src/index.ts:NodeFs.remove"]
+status = "pending"
+
+[items."fs-node/src/index.ts:NodeFs.rename"]
+status = "pending"
+
+[items."fs-node/src/index.ts:NodeFs.watch"]
+status = "pending"
+
+[items."fs-node/src/index.ts:NodeFs.write"]
+status = "pending"
+
+[items."fs-node/src/index.ts:assertDirectory"]
+status = "pending"
+
+[items."fs-node/src/index.ts:assertFile"]
+status = "pending"
+
+[items."fs-node/src/index.ts:call"]
+status = "pending"
+
+[items."fs-node/src/index.ts:default"]
+status = "pending"
+
+[items."fs-node/src/index.ts:driveRelative"]
+status = "pending"
+
+[items."fs-node/src/index.ts:invalidPath"]
+status = "pending"
+
+[items."fs-node/src/index.ts:run"]
+status = "pending"
+
+[items."fs-node/src/index.ts:toEntry"]
+status = "pending"
+
+[items."fs-node/src/index.ts:toPath"]
+status = "pending"
+
+[items."fs-node/src/index.ts:trailingSeparators"]
+status = "pending"
+
+[items."fs-node/src/watcher.ts:<rest>"]
+status = "pending"
+
+[items."fs-node/src/watcher.ts:Rule"]
+status = "pending"
+
+[items."fs-node/src/watcher.ts:contains"]
+status = "pending"
+
+[items."fs-node/src/watcher.ts:matchesUpward"]
+status = "pending"
+
+[items."fs-node/src/watcher.ts:toPredicate"]
+status = "pending"
+
+[items."fs-node/src/watcher.ts:watchPath"]
+status = "pending"
+
+[items."fs-node/tests/file.spec.ts:<rest>"]
+status = "pending"
+
+[items."fs-node/tests/file.spec.ts:fixture"]
+status = "pending"
+
+[items."fs-node/tests/file.spec.ts:path"]
+status = "pending"
+
+[items."fs-node/tests/file.spec.ts:rejects"]
+status = "pending"
+
+[items."fs-node/tests/file.spec.ts:url"]
+status = "pending"
+
+[items."fs-node/tests/watch.spec.ts:<rest>"]
+status = "pending"
+
+[items."fs-node/tests/watch.spec.ts:fixture"]
+status = "pending"
+
+[items."fs-node/tests/watch.spec.ts:testDir"]
+status = "pending"
+
+[items."fs-node/tests/watch.spec.ts:touch"]
+status = "pending"
+
+[items."fs-node/tests/watch.spec.ts:waitFor"]
+status = "pending"
+
+[items."fs-node/tests/watch.spec.ts:watch"]
+status = "pending"
+
+[items."fs-node/tests/watch.spec.ts:write"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::path::accepts a directory URL with a trailing slash as a object"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::path::accepts a directory URL with a trailing slash as a string"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::path::accepts a file URL"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::path::matches paths that differ in case on Windows"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::path::rejects a file URL that resolves to a drive-relative path"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::path::watches the local path of a relative reference against the calling context"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::applies `filter` to each watch on its own"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::calls a `ready` listener added after the initial scan asynchronously"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::calls a `ready` listener added by another one once"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::calls a function added again after its removal once for `ready`"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::calls a function added again in the same dispatch once for `ready`"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::decides an entry by the last pattern that matches it or one of its ancestors"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::descends into a directory whose name a pattern escapes"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::does not apply `filter` to a watched file"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::does not apply `filter` to the watched directory"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::does not call a listener removed by another one in the same dispatch"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::error::does not call an `error` listener removed by another one in the same dispatch"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::error::logs an error of an `error` listener"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::error::logs an error of the watcher without an `error` listener"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::error::passes an error of a `change` listener to the `error` listeners"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::error::passes an error of the watcher to the `error` listeners instead of logging it"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::keeps no entry with an empty `filter`"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::keeps watching a file replaced through renames"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::passes `filter` the paths relative to the watched directory and their types"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::rejects a `filter` entry leading outside the watched directory"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::reports the changed file of a watched directory"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::runs every callback registered for the same path"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::selects the files by glob patterns relative to the watched directory"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::stops calling a listener once the calling fiber is disposed"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::stops calling a listener once the watch is disposed"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::treats a file replaced with a symbolic link to a directory as a directory"]
+status = "pending"
+
+[items."fs-node/watch.spec.ts::Fs::watch::treats a symbolic link to a directory as a directory"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::file::reads the content of a stream in several forms"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::file::rejects a read with the error of the stream"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::file::writes each kind of data as a stream"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::mount::forwards a location to the provider of the longest prefix that contains it"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::mount::forwards every location of a scheme to the provider mounted at it"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::mount::mounts a subclass of `BaseFs` at `config.mount`"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::mount::moves a watch to the provider of a longer prefix mounted later, and back when it ends"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::mount::rejects a second provider at the same prefix"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::mount::reports an error of a provider that takes over a watch"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::mount::resumes a watch on a provider mounted again, without another `ready`"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::mount::stops the watch of the provider when the calling fiber ends"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::mount::stops the watches of a mount with the calling fiber, and keeps them"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::mount::throws `NoProvider` for a location without a provider"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::mount::throws `NotSupported` for an operation the provider does not implement"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::operations::forwards each operation to the provider of its location"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::operations::ignores only a missing location in a forced removal"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::operations::rejects a rename between two mounts with `CrossesDevices`"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::operations::rejects an unknown access mode before forwarding it"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::operations::rejects with `NotSupported` for an operation the provider does not implement"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::operations::routes a file reference when an operation is performed"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::recognizes an `FsError` from another copy of the package"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::resolve::rejects a reference that cannot be parsed with `InvalidPath`"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::resolve::rejects a relative reference without `ctx.baseUrl`"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::resolve::resolves a relative reference against `ctx.baseUrl`"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::resolve::takes an absolute URL independently of `ctx.baseUrl`"]
+status = "pending"
+
+[items."fs/index.spec.ts::Fs::resolve::watches the resolved location"]
+status = "pending"
+
+[items."fs/message:CrossesDevices"]
+status = "pending"
+
+[items."fs/message:InvalidPath"]
+status = "pending"
+
+[items."fs/message:NoProvider"]
+status = "pending"
+
+[items."fs/message:NotSupported"]
+status = "pending"
+
+[items."fs/message:a provider is already mounted at {}"]
+status = "pending"
+
+[items."fs/message:expected an access mode of {}, got {}"]
+status = "pending"
+
+[items."fs/src/error.ts:<rest>"]
+status = "pending"
+
+[items."fs/src/error.ts:FsError"]
+status = "pending"
+
+[items."fs/src/error.ts:FsError.[Symbol.hasInstance]"]
+status = "pending"
+
+[items."fs/src/error.ts:FsError.constructor"]
+status = "pending"
+
+[items."fs/src/error.ts:kFsError"]
+status = "pending"
+
+[items."fs/src/file.ts:<rest>"]
+status = "pending"
+
+[items."fs/src/file.ts:FileRef"]
+status = "pending"
+
+[items."fs/src/file.ts:FileRef.arrayBuffer"]
+status = "pending"
+
+[items."fs/src/file.ts:FileRef.bytes"]
+status = "pending"
+
+[items."fs/src/file.ts:FileRef.constructor"]
+status = "pending"
+
+[items."fs/src/file.ts:FileRef.json"]
+status = "pending"
+
+[items."fs/src/file.ts:FileRef.stream"]
+status = "pending"
+
+[items."fs/src/file.ts:FileRef.text"]
+status = "pending"
+
+[items."fs/src/file.ts:FileRef.write"]
+status = "pending"
+
+[items."fs/src/file.ts:WriteSource"]
+status = "pending"
+
+[items."fs/src/file.ts:toStream"]
+status = "pending"
+
+[items."fs/src/index.ts:<rest>"]
+status = "pending"
+
+[items."fs/src/index.ts:AccessMode"]
+status = "pending"
+
+[items."fs/src/index.ts:BaseFs"]
+status = "pending"
+
+[items."fs/src/index.ts:BaseFs.constructor"]
+status = "pending"
+
+[items."fs/src/index.ts:Connection"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs._connect"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs._disconnect"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs._match"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs._provider"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs._reroute"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs._route"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs.access"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs.constructor"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs.file"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs.mount"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs.remove"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs.rename"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs.resolve"]
+status = "pending"
+
+[items."fs/src/index.ts:Fs.watch"]
+status = "pending"
+
+[items."fs/src/index.ts:FsProvider"]
+status = "pending"
+
+[items."fs/src/index.ts:Mount"]
+status = "pending"
+
+[items."fs/src/index.ts:Operation"]
+status = "pending"
+
+[items."fs/src/index.ts:RemoveOptions"]
+status = "pending"
+
+[items."fs/src/index.ts:accessModes"]
+status = "pending"
+
+[items."fs/src/index.ts:default"]
+status = "pending"
+
+[items."fs/src/index.ts:module cordis"]
+status = "pending"
+
+[items."fs/src/index.ts:normalizePrefix"]
+status = "pending"
+
+[items."fs/src/watcher.ts:<rest>"]
+status = "pending"
+
+[items."fs/src/watcher.ts:Hook"]
+status = "pending"
+
+[items."fs/src/watcher.ts:Hooks"]
+status = "pending"
+
+[items."fs/src/watcher.ts:WatchEvents"]
+status = "pending"
+
+[items."fs/src/watcher.ts:WatchFilter"]
+status = "pending"
+
+[items."fs/src/watcher.ts:WatchOptions"]
+status = "pending"
+
+[items."fs/src/watcher.ts:Watcher"]
+status = "pending"
+
+[items."fs/src/watcher.ts:Watcher._call"]
+status = "pending"
+
+[items."fs/src/watcher.ts:Watcher._dispatch"]
+status = "pending"
+
+[items."fs/src/watcher.ts:Watcher._error"]
+status = "pending"
+
+[items."fs/src/watcher.ts:Watcher.constructor"]
+status = "pending"
+
+[items."fs/src/watcher.ts:Watcher.emit"]
+status = "pending"
+
+[items."fs/src/watcher.ts:Watcher.on"]
+status = "pending"
+
+[items."fs/tests/index.spec.ts:<rest>"]
+status = "pending"
+
+[items."fs/tests/index.spec.ts:FakeWatch"]
+status = "pending"
+
+[items."fs/tests/index.spec.ts:fakeProvider"]
+status = "pending"
 
