@@ -166,8 +166,41 @@ class EdgeCache:
     cannot come from its file. The cache reads the edges of a module once, with the
     graph function, and keeps them for as long as the same module object is loaded.
     A module object that replaced the cached one (an import after eviction) has its
-    edges read again, and a restored module object keeps the edges that it had. A
-    `sys.modules` value that is not a module is outside the graph.
+    edges read again, and a restored module object keeps the edges that it had.
+
+    In the result of `snapshot` and `peek`, each edge names a module that is also a key
+    of the result: an edge to a module that is not loaded is dropped. A `sys.modules`
+    value that is not a module, and a module for which the graph function gives `None`,
+    are outside the graph and are not keys of the result. A module whose file cannot be
+    read has an empty value in that result, the reason is logged as a warning, and the
+    next call reads the file again.
+
+    !!! warning "Read the edges before a file changes"
+
+        The cache holds the imports of the modules that an earlier call has already
+        read, and it reads each module object one time. Call `snapshot` after the host
+        loads its modules and before a file of them changes. Otherwise the first read of
+        a changed module gives the imports of its new source, and the modules that the
+        old source imported cannot be found.
+
+    Only one thread at a time should use one instance, because it holds the edges that
+    it has read. It does not touch a scheduler or a context, and it reads a copy of
+    `sys.modules`, so a host can use one instance from a thread other than the one that
+    loaded the modules.
+
+    Args:
+        graph: The function that gives the imports of a loaded module, or `None` for a
+            module outside the graph.
+
+    Examples:
+        ```python
+        >>> import json
+        >>> names = {"json": ("json.decoder",), "json.decoder": ()}
+        >>> graph = lambda module: names.get(module.__name__)
+        >>> cache = EdgeCache(graph)
+        >>> cache.snapshot()["json"]
+        ('json.decoder',)
+        ```
     """
 
     def __init__(self, graph: ModuleGraph) -> None:
@@ -177,9 +210,13 @@ class EdgeCache:
     def snapshot(self) -> dict[str, tuple[str, ...]]:
         """Return the edges of every loaded module in the graph, and update the cache.
 
-        An edge to a module that is not loaded and in the graph is dropped, so a name
-        in the result is a key of the result. A module that is no longer loaded leaves
-        the cache.
+        The method reads each module object one time. It keeps the edges of a module
+        while the same object is loaded. A module that `sys.modules` does not hold is
+        not in the cache and not in the result. An edge to a module that is not loaded
+        is dropped, so a name in a value of the result is a key of the result.
+
+        Returns:
+            The imports of each loaded module in the graph, by module name.
         """
         known, edges = self._scan({})
         self._known = known
@@ -190,10 +227,31 @@ class EdgeCache:
     ) -> dict[str, tuple[str, ...]]:
         """Return the edges that `snapshot` gives, and leave the cache as it is.
 
+        Use it to ask what the edges are while the loaded modules are not settled, for
+        example while an import runs. `peek` reads a module that the cache has not read,
+        and it keeps the result only for the caller: after the call, the cache holds
+        what it held before.
+
         Args:
-            unloaded: Modules that `sys.modules` does not hold, by name, such as the old
-                module objects of a failed import. The graph function reads each one
-                again, so a file that changed gives its new edges.
+            unloaded: Modules that `sys.modules` does not hold, by name, such as the
+                old module objects of a failed import. Each is read again with the graph
+                function, so a file that changed gives its new edges.
+
+        Returns:
+            The imports of each module in the graph, by module name, with the modules
+            of `unloaded` added.
+
+        Examples:
+            ```python
+            >>> import json.decoder
+            >>> from types import ModuleType
+            >>> names = {"json.decoder": (), "legacy": ("json.decoder",)}
+            >>> graph = lambda module: names.get(module.__name__)
+            >>> cache = EdgeCache(graph)
+            >>> legacy = ModuleType("legacy")
+            >>> cache.peek({"legacy": legacy})["legacy"]
+            ('json.decoder',)
+            ```
         """
         return self._scan(unloaded or {})[1]
 
@@ -252,18 +310,41 @@ class EdgeCache:
 def closure(
     roots: Iterable[str],
     edges: Mapping[str, Collection[str]],
-    stop: Callable[[str], bool] = lambda name: False,
+    stop: Callable[[str], bool] | None = None,
 ) -> set[str]:
-    """Return the modules that `roots` reach along `edges`, and the roots.
+    """Return the module names that `roots` reach along `edges`.
 
-    The traversal neither includes nor passes through a module for which `stop` holds.
-    A name that is not a key of `edges` is not included.
+    A name that is not a key of `edges` is not in the result, also a name in `roots`
+    and a name that an edge names. When `stop` holds of a name, the result does not
+    include that module and no edge passes through it; `None` (the default) stops the
+    traversal at no module. The result is a new set, and no argument changes. The
+    function keeps no state, so any thread can call it at any time.
+
+    Args:
+        roots: The module names to start from.
+        edges: The imports of each module, by module name.
+        stop: A function that answers whether the traversal stops at a module name.
+
+    Returns:
+        The reached module names. A name is in the result when it is a key of `edges`
+        and `stop` does not hold of it.
+
+    Examples:
+        ```python
+        >>> edges = {"app": ("plugin",), "plugin": ("core",), "core": ()}
+        >>> sorted(closure(["plugin"], edges))
+        ['core', 'plugin']
+        >>> sorted(closure(["plugin"], edges, lambda name: name == "core"))
+        ['plugin']
+        ```
     """
     reached: set[str] = set()
     pending = list(roots)
     while pending:
         name = pending.pop()
-        if name in reached or name not in edges or stop(name):
+        if name in reached or name not in edges:
+            continue
+        if stop is not None and stop(name):
             continue
         reached.add(name)
         pending.extend(edges[name])
@@ -277,9 +358,38 @@ def accepted_modules(
 ) -> set[str]:
     """Return the changed modules and every module that imports one of them.
 
-    A module that imports an accepted module is accepted too, also when no component
-    uses it, so that a later import of it gets the new code. A module in `hosts` never
-    counts as an importer, because it never reloads.
+    Give the result to the loader as the set that loads again, so that a module is
+    never loaded with an older version of a module that it imports. A module that
+    imports a changed module is in the result too, also when no other module uses it,
+    so that a later import of it gets the new code. Every name in `changed` is in the
+    result, also a name that is not a key of `edges`. The result is a new set, and no
+    argument changes. The function keeps no state, so any thread can call it at any
+    time.
+
+    A name in `hosts` is never taken as an importer: it is not added, and no traversal
+    goes through it, because a host module holds its own objects and does not reload. A
+    name that is both changed and in `hosts` is still in the result, and so is each of
+    its importers that is not a host. When a changed host module must not bring its
+    importers back, remove the host names from `changed` before the call.
+
+    Args:
+        changed: The names of the modules whose code changed.
+        edges: The imports of each module, by module name.
+        hosts: The names of the modules that never reload.
+
+    Returns:
+        The module names to load again, which includes every name in `changed`.
+
+    Examples:
+        ```python
+        >>> edges = {"app": ("plugin",), "plugin": ("core",), "core": ()}
+        >>> sorted(accepted_modules(["core"], edges))
+        ['app', 'core', 'plugin']
+        >>> sorted(accepted_modules(["core"], edges, ["plugin"]))
+        ['core']
+        >>> sorted(accepted_modules(["plugin"], edges, ["plugin"]))
+        ['app', 'plugin']
+        ```
     """
     importers: dict[str, list[str]] = {}
     for name, children in edges.items():

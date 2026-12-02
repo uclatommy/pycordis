@@ -1,6 +1,6 @@
 # Build Spec: Public Module-Graph Helpers
 
-**Status**: 📋 Ready — the maintainer accepted the [Decisions](#decisions); implementation not started
+**Status**: ✅ Completed — Increment 1 done; spec 1 of 1 (no increments remain)
 
 **Reference**: [#25 Make the import-edge helpers of `pycordis.hmr` public](https://github.com/uclatommy/pycordis/issues/25)
 
@@ -224,7 +224,75 @@ tests/test_conformance.py`, then in `uv run python`:
 **Docs**: docstrings in `_graph.py` and `hmr/__init__.py`, the user-guide subsection, and the
 `hmr-modules` row
 
-**Status**: ⏳ Not started
+**Status**: ✅ Completed
+**Changed**:
+- `pycordis/hmr/__init__.py`: imports and exports `EdgeCache`, `accepted_modules`, and
+  `closure`; the module docstring names the three helpers as the tools for a host that loads
+  modules itself.
+- `pycordis/hmr/_graph.py`: `closure` takes `stop: Callable[[str], bool] | None = None` and
+  skips the `stop` test when it is `None`; `closure`, `accepted_modules`, `EdgeCache`,
+  `EdgeCache.snapshot`, and `EdgeCache.peek` have public docstrings with the contract, the
+  thread rule, and an `Examples:` block; the `EdgeCache` timing rule is a `!!! warning`
+  admonition. `module_file`, `loaded_module`, `partition`, and `Unit` stay private, and no
+  behavior changed.
+- `conformance/ledger.toml`: the `target` of `hmr/src/index.ts:closure` is
+  `pycordis.hmr.closure` and of `hmr/src/index.ts:Hmr._analyze` is
+  `pycordis.hmr.accepted_modules`; status, divergence, and hash are unchanged.
+- `docs/architecture.md`: the pycordis column of the `hmr-modules` row states that the three
+  helpers are public, for a host with its own loader.
+- `docs/user_guide.md`: the "Reload modules" section has the subsection "Reload modules with
+  your own loader" with `source_graph`, `EdgeCache.snapshot()` at load time,
+  `accepted_modules` on a change, the timing rule, and the thread rule.
+
+**Tests**: `tests/test_hmr_graph.py` adds 18 cases: `closure` (8 parametrized: reach, several
+roots, a root that is not a key, an edge to a name that is not a key, `stop` that excludes,
+`stop` that blocks the traversal, `stop` that applies to the root, and a cycle; `stop=None`
+exercises the default and a mutated result stays out of the next call), `accepted_modules` (6
+parametrized: a chain of importers, a changed module without importers, a changed name that is
+not a key, a host importer that blocks the traversal, a changed host module, and several
+changed modules; `hosts=None` exercises the default and a mutated result stays out of the next
+call), `EdgeCache` (3: `snapshot` keeps the edges it read, drops an unloaded module, keeps the
+edges of a restored module object, and re-reads a replaced module object; `peek` with `unloaded`
+gives the new edges, and the old cache edges stay in the cache after the call; an unreadable
+file gives `()`, logs a warning, and is read again on the next call), and the `__all__` check.
+The tests import `EdgeCache`, `accepted_modules`, and `closure` from `pycordis.hmr` and read no
+private attribute. The `Examples:` blocks of `source_graph`, `closure`, `accepted_modules`,
+`EdgeCache`, and `EdgeCache.peek` were each run to confirm the written output.
+Re-run with no change: `tests/test_hmr_reconcile.py`, `tests/test_hmr.py`,
+`tests/test_hmr_contract.py`, `tests/test_conformance.py`, `tests/test_doc_examples.py`,
+`tests/test_docstrings.py`, `tests/test_inventory.py`. `uv run pytest` gives 1762 passed, and
+`uv run ruff check .` and `uv run ruff format --check .` are clean. `uv run zensical build`
+reports no issues, and `site/api/hmr/index.html` renders the three names with the
+`stop: Callable[[str], bool] | None` signature.
+
+**Deviations**:
+- The full suite ran, not only the three files of the **Validation** command, because
+  `tests/test_doc_examples.py` executes every `python` block of `docs/user_guide.md` in one
+  process, in order, in one namespace.
+- The user-guide example names its modules `demo_core` and `demo_app` and makes the changed file
+  a different size. Under `tests/test_doc_examples.py` the example runs with no reload service,
+  so any module that it imports stays in `sys.modules` with a directory on `sys.path` for the
+  rest of the test session; a change of the same length in the same second also lets the
+  bytecode cache win the read. See
+  [Reload modules](../../user_guide.md#reload-modules) for the rule that the second point shows.
+- The `EdgeCache` docstrings add two rules that the plan did not list: the timing rule says why a
+  wrong order is wrong (the old imports cannot be found), and `peek` states the precedence, which
+  is that `unloaded` holds a module that `sys.modules` does not hold.
+- An `Examples:` block in a docstring is a fenced code block, so `python -m doctest` reads the
+  closing fence as part of the last expected line. This is true of the blocks that came before
+  this change, and no suite runs doctests, so the blocks were left in the repository format.
+
+**Manual validation**: the **Validation** session ran in `uv run python`:
+
+- `from pycordis.hmr import EdgeCache, accepted_modules, closure, source_graph` worked.
+- A temporary package (`core.py`, `mid.py`, `app.py`) built `source_graph([plugins])` over the
+  directory and `EdgeCache.snapshot()` gave `{'core': (), 'mid': ('core',), 'app': ('mid',)}`.
+- After rewriting `mid.py` (`import core` → no import), `peek()` still gave `mid` the cached
+  old edges `('core',)`, while a fresh cache gave `()`.
+- `accepted_modules(['core'], edges.snapshot())` gave `['app', 'core', 'mid']` and
+  `closure(['app'], edges.snapshot())` gave `['app', 'core', 'mid']`.
+- `closure(['app'], edges.snapshot(), lambda n: n == 'mid')` gave `['app']`: the
+  traversal stops at `mid` and the reach of `core` is dropped.
 
 ## Code Standards
 

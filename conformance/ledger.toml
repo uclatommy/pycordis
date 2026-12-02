@@ -4570,7 +4570,7 @@ divergence = "hmr-modules"
 
 [items."hmr/src/index.ts:Hmr._analyze"]
 status = "adapted"
-target = "pycordis.hmr._graph.accepted_modules"
+target = "pycordis.hmr.accepted_modules"
 hash = "843d9eb554dc9970cff59c364c9e2dbcdb371d252ca5eb78277263e39d756c05"
 divergence = "hmr-modules"
 
@@ -4661,7 +4661,7 @@ divergence = "hmr-modules"
 
 [items."hmr/src/index.ts:closure"]
 status = "adapted"
-target = "pycordis.hmr._graph.closure"
+target = "pycordis.hmr.closure"
 hash = "ce657fb0cedeb92dcea0a97f485071b0e8f234d9bf85ac0132f8c750cdd69283"
 divergence = "hmr-modules"
 

@@ -466,6 +466,51 @@ These limits apply to every host:
   `hmr`. If a moved fiber waits for a call through another reference, the transaction does not
   end.
 
+### Reload modules with your own loader
+
+A host that imports and evicts modules itself uses the graph helpers and leaves the reload to
+Python. `EdgeCache` keeps the imports that each loaded module had when the cache first read it.
+`accepted_modules` gives the changed modules and the modules that import them, which are the
+modules to evict and import again. `closure` gives the modules that a module reaches along its
+imports, for a host that needs the reach of one component.
+
+Call `snapshot` after the host loads its modules and before a file of them changes. The cache
+reads each module object one time, so the first read of a file that changed already gives the
+imports of the new source.
+
+```python
+import importlib
+import sys
+import tempfile
+from pathlib import Path
+
+from pycordis.hmr import EdgeCache, accepted_modules, source_graph
+
+plugins = Path(tempfile.mkdtemp())
+sys.path.insert(0, str(plugins))
+(plugins / "demo_core.py").write_text('value = "one"\n')
+(plugins / "demo_app.py").write_text("import demo_core\n\nprint(demo_core.value)\n")
+
+importlib.invalidate_caches()
+importlib.import_module("demo_app")  # prints one
+
+edges = EdgeCache(source_graph([str(plugins)]))
+edges.snapshot()  # record the imports of the loaded modules
+
+(plugins / "demo_core.py").write_text('value = "second"\n')
+changed = accepted_modules(["demo_core"], edges.snapshot())
+print(sorted(changed))  # ['demo_app', 'demo_core']
+
+for name in sorted(changed):
+    sys.modules.pop(name)
+importlib.invalidate_caches()
+importlib.import_module("demo_app")  # prints second
+```
+
+The helpers do not touch a context or a scheduler. `closure` and `accepted_modules` are pure
+functions, so any thread can call them. One `EdgeCache` instance has mutable state, so one
+thread at a time uses it.
+
 ## Where to Go Next
 
 - The [API Reference](api/index.md) has the full contract of every public name.
