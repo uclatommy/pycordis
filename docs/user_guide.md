@@ -381,6 +381,152 @@ root.fiber.dispose()
 clock.close()
 ```
 
+## Watch files
+
+Plugins that react to changed files each need a file watch. When each plugin opens its
+own watch, the same file is watched several times, and the program has no list of the
+open watches. The file service keeps the watches in one place: the host mounts one
+file-system provider at a path, and the service gives every file watch below that path to
+that provider. A plugin asks the service for a watch, and a provider reports events to
+the service. `pycordis.fs` is a public module that `import pycordis` does not import.
+
+A watch belongs to the fiber that creates it, the same way effects do: the fiber ends the
+watch when it unloads, and `watch.dispose()` ends it early. A mount is an effect too: the
+provider is mounted for as long as its fiber lives, and a change of the mounts moves every
+watch to the provider that now serves its path.
+
+```python
+from collections.abc import Callable
+
+from pycordis import Context, ImmediateScheduler
+from pycordis.fs import FsService, WatchOptions, WatchSink
+
+
+class ManualProvider:
+    """A provider that reports what the code below tells it to."""
+
+    def __init__(self) -> None:
+        self.sinks: list[WatchSink] = []
+
+    def watch(
+        self, sink: WatchSink, path: str, options: WatchOptions
+    ) -> Callable[[], None]:
+        self.sinks.append(sink)
+
+        def stop() -> None:
+            self.sinks.remove(sink)
+
+        return stop
+
+
+provider = ManualProvider()
+root = Context(ImmediateScheduler())
+root.use(FsService)
+root["fs"].mount("/notes", provider)
+
+
+def notes_plugin(ctx: Context, config: object) -> None:
+    watch = ctx["fs"].watch("/notes/ideas.md")
+    watch.on("ready", lambda: print("notes scan finished"))
+    watch.on("change", lambda path: print("changed:", path))
+
+
+notes_plugin.inject = ["fs"]
+root.use(notes_plugin)
+
+provider.sinks[0].ready()
+provider.sinks[0].change("/notes/ideas.md")
+root.fiber.dispose()
+```
+
+A watch resolves its path (an absolute `str` or `os.PathLike`; a relative path raises
+`FsError` with the code `InvalidPath`), routes it to the mount with the longest containing
+prefix, and starts the provider watch. It gives a `Watcher`:
+
+- `watch.on("change", listener)` — after each modification of a watched file. The listener
+  takes the path.
+- `watch.on("ready", listener)` — once, after the provider finished its initial scan. A
+  `ready` listener that joins later runs in a later scheduler step.
+- `watch.on("error", listener)` — on a failed listen, or on the error of a `change` or
+  `ready` listener. The listener takes the error. Without an `error` listener, the error
+  goes to the fiber's logger as a warning.
+
+Each `on` returns a function that removes the listener. A listener can return `None`, a
+coroutine, or a `Deferred`: the service runs a coroutine as a task of the watch's fiber,
+and sends a failed task or a rejected `Deferred` to the `error` listeners.
+
+Provider changes move watches:
+
+- A mount below another mount takes the watches of its range: mounting `/notes/work` moves
+  the watch of `/notes/work/todo.md` there, and ending the deeper watch moves it back.
+- A watch that loses its provider waits. The service logs it at `DEBUG`. When a provider
+  is mounted again for the path, the watch resumes without a second `ready`.
+- An error of a new connection goes to the `error` listeners of the watches that the move
+  touches.
+- In a move, the old provider gets the stop call for the watch, and the new provider gets
+  a `watch` call for the same path.
+
+### The thread rule
+
+A provider reports events through the `WatchSink` it received in its `watch` call. The sink
+accepts the calls (`change(path)`, `ready()`, `error(error)`) from any thread, so a provider
+can report from a worker thread. A listener never runs on the provider thread: each event
+runs in one scheduler step on the owner thread of the context. With a `FramePumpScheduler`,
+a listener for an event that a provider thread reported runs in the next `pump()` call.
+
+Ending a connection closes the sink before the provider's stop function runs: an event that
+the provider reports after that point is dropped, and an event that is still queued is
+dropped too, because a change after the revert of a watch effect must not reach a listener.
+The stop function may return a `Deferred`; the end waits for the `Deferred`, so a provider
+can finish a worker thread before the end completes.
+
+### Batching changes
+
+A program that reacts to changes often wants one action for a burst of changes, not one
+action per event. Batching belongs to the consumer, and the timer service gives it:
+
+```python
+from pycordis.timer import CLOCK, ManualClock, TimerService
+
+clock = ManualClock()
+root = Context(ImmediateScheduler())
+root.provide(CLOCK, clock)
+root.use(TimerService)
+root.use(FsService)
+provider = ManualProvider()
+root["fs"].mount("/notes", provider)
+
+
+def todo_plugin(ctx: Context, config: object) -> None:
+    paths: set[str] = set()
+
+    def flush() -> None:
+        print("changes:", ", ".join(sorted(paths)))
+        paths.clear()
+
+    send = ctx["debounce"](flush, 0.2)
+    watch = ctx["fs"].watch("/notes")
+
+    def on_change(path: str) -> None:
+        paths.add(path)
+        send()
+
+    watch.on("change", on_change)
+
+
+todo_plugin.inject = ["fs", "timer"]
+root.use(todo_plugin)
+
+provider.sinks[0].change("/notes/a.md")
+provider.sinks[0].change("/notes/b.md")
+clock.advance(0.2)
+root.fiber.dispose()
+```
+
+A provider component can mount itself: subclass
+`pycordis.fs.BaseProvider` (it injects `fs`), and call `mount` with the prefix from the
+component's config. `ProviderConfig` gives the config with the `mount` field.
+
 ## Reload modules
 
 A development tool or an interactive host can load new code into a running system. The `Hmr`

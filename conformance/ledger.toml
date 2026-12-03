@@ -5845,278 +5845,454 @@ status = "pending"
 status = "pending"
 
 [items."fs/index.spec.ts::Fs::file::reads the content of a stream in several forms"]
-status = "pending"
+status = "diverged"
+hash = "6b4edf1fd269ad2b72578bd511ff58fb195d2daa88bea0ae9d3d0b31cc9ad129"
+divergence = "fs-files"
 
 [items."fs/index.spec.ts::Fs::file::rejects a read with the error of the stream"]
-status = "pending"
+status = "diverged"
+hash = "916804a540fb4004ea2f0f0c8abb0443655957870fd0481565aa4da6e75b81c2"
+divergence = "fs-files"
 
 [items."fs/index.spec.ts::Fs::file::writes each kind of data as a stream"]
-status = "pending"
+status = "diverged"
+hash = "a2fabf29a604470ec5da6e3ff8bc68c0df39b065cf51fb5f4e1f3e0a3fdb93a1"
+divergence = "fs-files"
 
 [items."fs/index.spec.ts::Fs::mount::forwards a location to the provider of the longest prefix that contains it"]
-status = "pending"
+status = "ported"
+hash = "0d9a6e1b5dc3b13770c99670081cbed843c87adcac0fb2185883420573778cc8"
 
 [items."fs/index.spec.ts::Fs::mount::forwards every location of a scheme to the provider mounted at it"]
-status = "pending"
+status = "not-applicable"
+hash = "c9652af6b37a2b26cbbdb2f09d333d033332a12d539fe2203d26882487cdb44e"
+note = "Locations are absolute paths, so no provider mounts at a scheme. The longest-prefix, move, and resume tests give the same rule for paths."
 
 [items."fs/index.spec.ts::Fs::mount::mounts a subclass of `BaseFs` at `config.mount`"]
-status = "pending"
+status = "ported"
+hash = "56109963b81266a5d95a1d46fe62e49a730688226d622443d4791c11110ba6c7"
 
 [items."fs/index.spec.ts::Fs::mount::moves a watch to the provider of a longer prefix mounted later, and back when it ends"]
-status = "pending"
+status = "ported"
+hash = "e5e3babccf879bef8d5826aad24c9cc697846437224381076bf3eee61af4de15"
 
 [items."fs/index.spec.ts::Fs::mount::rejects a second provider at the same prefix"]
-status = "pending"
+status = "ported"
+hash = "b4ed4e6fb48c047b2c8ea22bc19829c65221ea1280a60798b52fc721b4dd508b"
 
 [items."fs/index.spec.ts::Fs::mount::reports an error of a provider that takes over a watch"]
-status = "pending"
+status = "ported"
+hash = "47dae173f10b5769ca20aa5843aac19be0b8f1afdfbf0bdb6f4730767e86f345"
 
 [items."fs/index.spec.ts::Fs::mount::resumes a watch on a provider mounted again, without another `ready`"]
-status = "pending"
+status = "ported"
+hash = "03771415ab8d51857d1cd8cb9761a53e81962efcc4f5baa44b6ab503af303203"
 
 [items."fs/index.spec.ts::Fs::mount::stops the watch of the provider when the calling fiber ends"]
-status = "pending"
+status = "ported"
+hash = "9a641d25833507f3580d3f48e107f3673132522bc99f1a3460e88ecf30ed40dc"
 
 [items."fs/index.spec.ts::Fs::mount::stops the watches of a mount with the calling fiber, and keeps them"]
-status = "pending"
+status = "ported"
+hash = "04e578febd6429f63064069b188c0a5bffed30d03a47a25ee61367c56af36358"
 
 [items."fs/index.spec.ts::Fs::mount::throws `NoProvider` for a location without a provider"]
-status = "pending"
+status = "ported"
+hash = "f5e49fb34a4f5ccb072de7ab71b4979ed13af6cfaa5160d6e67bb47b2c899e0e"
 
 [items."fs/index.spec.ts::Fs::mount::throws `NotSupported` for an operation the provider does not implement"]
-status = "pending"
+status = "ported"
+hash = "fab47384666ba66493af79b7b7f74cf2659fa0f501624039884fbd7eb7958b37"
 
 [items."fs/index.spec.ts::Fs::operations::forwards each operation to the provider of its location"]
-status = "pending"
+status = "diverged"
+hash = "056fb05782a1458e363fe837ba4d4f33db782dea2d7604b791b792ab696bef5c"
+divergence = "fs-files"
 
 [items."fs/index.spec.ts::Fs::operations::ignores only a missing location in a forced removal"]
-status = "pending"
+status = "diverged"
+hash = "74e7cb487190a798dd8489f03be45c6045a1da02b813776daba4c14046393a1f"
+divergence = "fs-files"
 
 [items."fs/index.spec.ts::Fs::operations::rejects a rename between two mounts with `CrossesDevices`"]
-status = "pending"
+status = "diverged"
+hash = "d15663feed2cb25a1dda26f22f4970955349b380f071ab19704149532cb34d87"
+divergence = "fs-files"
 
 [items."fs/index.spec.ts::Fs::operations::rejects an unknown access mode before forwarding it"]
-status = "pending"
+status = "diverged"
+hash = "be9ae65c57a96a91463701bc2aed04bc4f1680b1810f0fb4498c5c252c42bd7c"
+divergence = "fs-files"
 
 [items."fs/index.spec.ts::Fs::operations::rejects with `NotSupported` for an operation the provider does not implement"]
-status = "pending"
+status = "diverged"
+hash = "4357fb9435d3acce6b7d1bff6cdba50bd15b1c66788d0abf5c14dc8bf35dc8db"
+divergence = "fs-files"
 
 [items."fs/index.spec.ts::Fs::operations::routes a file reference when an operation is performed"]
-status = "pending"
+status = "diverged"
+hash = "ec3099f06299a0798d1136da03ce8c2ca9c5201393cd310b504acb1b14dbcb68"
+divergence = "fs-files"
 
 [items."fs/index.spec.ts::Fs::recognizes an `FsError` from another copy of the package"]
-status = "pending"
+status = "not-applicable"
+hash = "3c061719c5c55321a07dcac18d25975c26d596b2db163112a2a8b4f8ab815ee9"
+note = "Python binds each import to the one class object of the process, so the error raised by another import of the package is the same class. No identity marker is needed."
 
 [items."fs/index.spec.ts::Fs::resolve::rejects a reference that cannot be parsed with `InvalidPath`"]
-status = "pending"
+status = "not-applicable"
+hash = "db0be74e80630bdddc0c064c5b8b579f1ee8416447125a1d535b62e77eb0dec0"
+note = "The rule is one check: an absolute path is accepted, and a relative path raises `InvalidPath`. `test_resolve_rejects_a_relative_path` covers it."
 
 [items."fs/index.spec.ts::Fs::resolve::rejects a relative reference without `ctx.baseUrl`"]
-status = "pending"
+status = "ported"
+hash = "355ce804f810d96469f8d6edf53629824d2bf14353ada19339da534e95cfabeb"
 
 [items."fs/index.spec.ts::Fs::resolve::resolves a relative reference against `ctx.baseUrl`"]
-status = "pending"
+status = "not-applicable"
+hash = "8506163e518f557e3885635e6db91e0ebd67b9f8024f5d38d96949f5079e23d5"
+note = "pycordis has no base URL. Every location is an absolute path."
 
 [items."fs/index.spec.ts::Fs::resolve::takes an absolute URL independently of `ctx.baseUrl`"]
-status = "pending"
+status = "adapted"
+hash = "f1ccfdfca0d6f10e77c8e80c3df0685e7da46ae7ef72e570f2711c3199a66456"
+divergence = "fs-paths"
 
 [items."fs/index.spec.ts::Fs::resolve::watches the resolved location"]
-status = "pending"
+status = "adapted"
+hash = "456637e8e275b15dc904f04f2211e5afa5dd1ad5524e3b4f08c98027461abb02"
+divergence = "fs-paths"
 
 [items."fs/message:CrossesDevices"]
-status = "pending"
+status = "diverged"
+hash = "b48c8e5232b52f9cca74cbea3c31ae489673a23551cb231dd3e2397743c6b401"
+divergence = "fs-files"
 
 [items."fs/message:InvalidPath"]
-status = "pending"
+status = "ported"
+hash = "c873e2a338681b07835161f8372d4feb7f3bb965292586e1373d89efa62159d2"
 
 [items."fs/message:NoProvider"]
-status = "pending"
+status = "ported"
+hash = "3ef359017f55d2c4222df176c45e8551933ea643400e2fc437e422f3bd0a7adb"
 
 [items."fs/message:NotSupported"]
-status = "pending"
+status = "ported"
+hash = "47ae4ea3d240e9b2e36884e37f26c80733af6c04b6284782564f48c83340da4f"
 
 [items."fs/message:a provider is already mounted at {}"]
-status = "pending"
+status = "ported"
+hash = "84228026bbc2a7b6f15b6709d40c47c62630e6747a37cb5fc4298d83ef4f437c"
 
 [items."fs/message:expected an access mode of {}, got {}"]
-status = "pending"
+status = "diverged"
+hash = "f7ab683a11e6cdc3d3af0dba141e82afc40a2848b6baa1264bd08e9e3905bd20"
+divergence = "fs-files"
 
 [items."fs/src/error.ts:<rest>"]
-status = "pending"
+status = "not-applicable"
+hash = "bd14c81989a5313992af4ba33b111c357131f83c3727b3dafd0c389ac7a66c91"
+note = "Imports of the TypeScript module."
 
 [items."fs/src/error.ts:FsError"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs.FsError"
+hash = "7f966bdc696ddd2048cbc00c475194b00b311527cbf284a8731f133dba45055b"
 
 [items."fs/src/error.ts:FsError.[Symbol.hasInstance]"]
-status = "pending"
+status = "not-applicable"
+hash = "5eed49e50bfc62bac1412665d2d192e543bc8ee1473caa690cb3e51150d4733f"
+note = "`isinstance` and `except` test the class object, and one process has one `FsError` class."
 
 [items."fs/src/error.ts:FsError.constructor"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs.FsError"
+hash = "6a9db6d100a0d0fd1938cf1df1ffba2b52f3d80d93a539bfc06b76fb5be5893d"
 
 [items."fs/src/error.ts:kFsError"]
-status = "pending"
+status = "not-applicable"
+hash = "c9ae72268d23479ef218ff856369c0905dfbd04edd1ad7b6450a22cc15bbb453"
+note = "The symbol marker works around lost subclass identity across package copies. Python class identity gives the same rule."
 
 [items."fs/src/file.ts:<rest>"]
-status = "pending"
+status = "diverged"
+hash = "f7ba8cbcc843f71977d8c82c141203db88d81ae9da66d1af7c5693c2771f15d1"
+divergence = "fs-files"
 
 [items."fs/src/file.ts:FileRef"]
-status = "pending"
+status = "diverged"
+hash = "c4f53f10adb660e5ad53cb2a45b1fcddc3d794e98e3ca872c84ed44d8c2ec8b8"
+divergence = "fs-files"
 
 [items."fs/src/file.ts:FileRef.arrayBuffer"]
-status = "pending"
+status = "diverged"
+hash = "412910d5d3cf07394d557b034d936aedc9194a56a0b762197533b932b3f7f725"
+divergence = "fs-files"
 
 [items."fs/src/file.ts:FileRef.bytes"]
-status = "pending"
+status = "diverged"
+hash = "4bed95ddf128978ea27929e1a996abbbfe183cdefc8e3a60ca161734b06cbf66"
+divergence = "fs-files"
 
 [items."fs/src/file.ts:FileRef.constructor"]
-status = "pending"
+status = "diverged"
+hash = "7f9c1395430ca989a4c9c318eb5f68ae02c459978277136c82acb010637569e4"
+divergence = "fs-files"
 
 [items."fs/src/file.ts:FileRef.json"]
-status = "pending"
+status = "diverged"
+hash = "1e713f6d354b305c9c296bd6664100a25990dff27a405c6c723d3b5893433205"
+divergence = "fs-files"
 
 [items."fs/src/file.ts:FileRef.stream"]
-status = "pending"
+status = "diverged"
+hash = "f62c59505882a995791b15489d84894cadd5a77e235fcedaffbd55553c7c1add"
+divergence = "fs-files"
 
 [items."fs/src/file.ts:FileRef.text"]
-status = "pending"
+status = "diverged"
+hash = "e1b1056c5042d94d4aefa4a87b68e7d28edf79b97a137035c8a46634557d6651"
+divergence = "fs-files"
 
 [items."fs/src/file.ts:FileRef.write"]
-status = "pending"
+status = "diverged"
+hash = "48f5fab3bd1dc1290e21bdeb74e9691499372f705e430f12ddc51eaa3f3a1723"
+divergence = "fs-files"
 
 [items."fs/src/file.ts:WriteSource"]
-status = "pending"
+status = "diverged"
+hash = "aacf502369ecd5f87a05a147bfd98870404ff9303da98b916aeea56c08619110"
+divergence = "fs-files"
 
 [items."fs/src/file.ts:toStream"]
-status = "pending"
+status = "diverged"
+hash = "e4498dcbbd22edaf6e0177fd9b09381c6ffc4e47c0970c32f036b2ca176af999"
+divergence = "fs-files"
 
 [items."fs/src/index.ts:<rest>"]
-status = "pending"
+status = "not-applicable"
+hash = "77761b88c29416aaddd73b4b5194b86ad3cadde291fd257f87714edd9fcfa79e"
+note = "Imports and the type declarations of the TypeScript module."
 
 [items."fs/src/index.ts:AccessMode"]
-status = "pending"
+status = "diverged"
+hash = "c967ba802238badad7836714b15d409b2510c6a486ed1cad3779c293d072b138"
+divergence = "fs-files"
 
 [items."fs/src/index.ts:BaseFs"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs.BaseProvider"
+hash = "a13621b472b8d8e36480a997498cc6079f348743a531991451e477d154853cfc"
 
 [items."fs/src/index.ts:BaseFs.constructor"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs.BaseProvider"
+hash = "3a9fb151fee08bd6cf35998f0e7b6ad570394c9351c9c7cfda0b5765394dcf53"
 
 [items."fs/src/index.ts:Connection"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._service._Connection"
+hash = "26b4a41ae3f4d7094c8be89ed19d2a5df46d940a3b4d9ec3f9c359c988f5691d"
 
 [items."fs/src/index.ts:Fs"]
-status = "pending"
+status = "adapted"
+target = "pycordis.fs.FsService"
+hash = "c8b866deeb61888f8c9fa9148bad2e0bd1d6f12996627f5925373b15ab946e8c"
+divergence = "fs-paths"
 
 [items."fs/src/index.ts:Fs._connect"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._service.FsService._connect"
+hash = "64cd1f226030b8661a6f7c28994816cc5123d3c67e0e5af6375ed96d0dd6a0cb"
 
 [items."fs/src/index.ts:Fs._disconnect"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._service.FsService._disconnect"
+hash = "7b5977afd96d8057ab85d6aaa2e6ebe81a43f48e800eb864f99da27ef4485f84"
 
 [items."fs/src/index.ts:Fs._match"]
-status = "pending"
+status = "adapted"
+target = "pycordis.fs._service.FsService._match"
+hash = "33e4bb8bd35c6420f6b03d06a8a0cb1038882ade3ff3eec95126a0cb3952e492"
+divergence = "fs-paths"
 
 [items."fs/src/index.ts:Fs._provider"]
-status = "pending"
+status = "diverged"
+hash = "28772fb398880c82c652d0dbc7bc9fbf8fb91c412ba6fb22c7219d8cfcfbb902"
+divergence = "fs-files"
 
 [items."fs/src/index.ts:Fs._reroute"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._service.FsService._reroute"
+hash = "59e1f60063371599f2e9bb312dab6b50bf8dee503d774b86c55b0c49fca0dafe"
 
 [items."fs/src/index.ts:Fs._route"]
-status = "pending"
+status = "adapted"
+target = "pycordis.fs._service.FsService._route"
+hash = "9592fddab318b489d1d12f695ac96df1dd612aebd2eb5aa340e236ea5906135c"
+divergence = "fs-paths"
 
 [items."fs/src/index.ts:Fs.access"]
-status = "pending"
+status = "diverged"
+hash = "229491f87f26662e944969bf2a559e47bfd33682b2383ccddcad74b57753a5d0"
+divergence = "fs-files"
 
 [items."fs/src/index.ts:Fs.constructor"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs.FsService"
+hash = "6c0f9fdcc26a2f445a2897833b9ea6558ec5f5592943b3d1fbc1d915593e5e8c"
 
 [items."fs/src/index.ts:Fs.file"]
-status = "pending"
+status = "diverged"
+hash = "5d5d544b40e47ae5b26b659ef1cf4a470adda07231ce8b73e0c12db7c51fd7da"
+divergence = "fs-files"
 
 [items."fs/src/index.ts:Fs.mount"]
-status = "pending"
+status = "adapted"
+target = "pycordis.fs.FsService.mount"
+hash = "c63f196dfac654c56525f4c5b58b97b01e598ea23456d607108dcd1c9c7f30c1"
+divergence = "fs-paths"
 
 [items."fs/src/index.ts:Fs.remove"]
-status = "pending"
+status = "diverged"
+hash = "a0aecf487eaff8d4dc70362d297161df605298721b5587e20ba79eca7e3703f5"
+divergence = "fs-files"
 
 [items."fs/src/index.ts:Fs.rename"]
-status = "pending"
+status = "diverged"
+hash = "167b88aede61c81a9c5991333595dbd325079a286d1dedaab16e24cd8b55835c"
+divergence = "fs-files"
 
 [items."fs/src/index.ts:Fs.resolve"]
-status = "pending"
+status = "adapted"
+target = "pycordis.fs.FsService.resolve"
+hash = "f6ad730621b26a279c21d50b1e58e6d454c3b41016f96a67563f588fc75cfc71"
+divergence = "fs-paths"
 
 [items."fs/src/index.ts:Fs.watch"]
-status = "pending"
+status = "adapted"
+target = "pycordis.fs.FsService.watch"
+hash = "2979992d61116d568a83a299cfe9ebe011ca4e8daedaabb148d1ae616883ec41"
+divergence = "fs-paths"
 
 [items."fs/src/index.ts:FsProvider"]
-status = "pending"
+status = "diverged"
+target = "pycordis.fs.FsProvider"
+hash = "23d5aaba2dcaddea2de648d0ee358d619493447a20ef8815ec7eb6dea868ceb4"
+divergence = "fs-owner-thread"
 
 [items."fs/src/index.ts:Mount"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._service._Mount"
+hash = "2dfc9139ef63debbeed87031cb829a7e5ab025a29dc6baaad30e2bcd532c3598"
 
 [items."fs/src/index.ts:Operation"]
-status = "pending"
+status = "diverged"
+hash = "d7139f6ca7b4865f679e3258142e4fb7a8373400c9c194b06d193a603ea04ab4"
+divergence = "fs-files"
 
 [items."fs/src/index.ts:RemoveOptions"]
-status = "pending"
+status = "diverged"
+hash = "fe5b20ba2c86f070ca20dc26c3e0d6e3796c3273b141d269a3265570c5b83c16"
+divergence = "fs-files"
 
 [items."fs/src/index.ts:accessModes"]
-status = "pending"
+status = "diverged"
+hash = "238fbbb1347d146cc47d6ade715204cd5ae797f612e90629e2c2ce5fd9765b11"
+divergence = "fs-files"
 
 [items."fs/src/index.ts:default"]
-status = "pending"
+status = "not-applicable"
+hash = "58cab56bc3c2205317a28edd1ab1c04f0d8ce5807cce91a816b778ce4f563537"
+note = "`pycordis.fs` exports `FsService` by name."
 
 [items."fs/src/index.ts:module cordis"]
-status = "pending"
+status = "not-applicable"
+hash = "e906aa1384d20e2a1b21aa11f1531cf31d59aa0ab26f4d5d64d4952fa8520123"
+note = "A TypeScript module augmentation that types `ctx.fs`. A context reads the service by name, so no property type is needed."
 
 [items."fs/src/index.ts:normalizePrefix"]
-status = "pending"
+status = "adapted"
+target = "pycordis.fs._service.FsService.resolve"
+hash = "b70c4995ae982c09fc5620a319ea94f68b9cb9f053ccde02d2abdc7811f35ea7"
+divergence = "fs-paths"
+note = "The URL prefix rule becomes path normalization: `resolve` normalizes the path, and a mount keeps a trailing separator for its prefix test."
 
 [items."fs/src/watcher.ts:<rest>"]
-status = "pending"
+status = "not-applicable"
+hash = "06990d3d1ec7e2d337a6f88030c918490cefc114f78868fcfde4b49fcbe0f492"
+note = "Imports and the type declarations of the TypeScript module."
 
 [items."fs/src/watcher.ts:Hook"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._watcher._Hook"
+hash = "1c7e2fdd1b85e87355f97bd9118b9881d4b27bade5cc8278da25a2267fe8cdb1"
 
 [items."fs/src/watcher.ts:Hooks"]
-status = "pending"
+status = "ported"
+hash = "1265090c0576cd1432472aac322199807dfea97f0fe5727c86d6870308ed0fad"
 
 [items."fs/src/watcher.ts:WatchEvents"]
-status = "pending"
+status = "ported"
+hash = "588ef2f8f398c845109c7abf7795ddb4b69310b84ae1009e81450a1aeea1863a"
 
 [items."fs/src/watcher.ts:WatchFilter"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._watcher.WatchFilter"
+hash = "5c743b0f6ce1ba667965c8bfbb4ba392f8ba89a867b1915f89a1cede899048f4"
 
 [items."fs/src/watcher.ts:WatchOptions"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._watcher.WatchOptions"
+hash = "a81dbb78a8c0ca93c308a4493ab42ada6e290e73712f7c65c21f8b9c95f82784"
 
 [items."fs/src/watcher.ts:Watcher"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs.Watcher"
+hash = "90cef8f3948c5db8ab3d11fd6236dd505e5d57ae3141fed47ee0eec7be108cb6"
 
 [items."fs/src/watcher.ts:Watcher._call"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._watcher.Watcher._call"
+hash = "06ec1c975dfc29fb00b17f76e5880792ca225828de66b03045049188bb36971c"
 
 [items."fs/src/watcher.ts:Watcher._dispatch"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._watcher.Watcher._receive"
+hash = "2198d58ef07a00867325be2c5b5946c7f3cc9d4a4a2b0c00482e710969dd1fd1"
 
 [items."fs/src/watcher.ts:Watcher._error"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._watcher.Watcher._error"
+hash = "e45ccdaef0eb1ace73be5adaffe720554fc500c2a40d67288c12bff969c2f56f"
 
 [items."fs/src/watcher.ts:Watcher.constructor"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs.Watcher"
+hash = "990a401726e3ab33a79029a2aba877cf2dfb3b36f09517ca76ad1ffe27cebafe"
 
 [items."fs/src/watcher.ts:Watcher.emit"]
-status = "pending"
+status = "diverged"
+hash = "a2767c43e85d150abc15a167bde59b7d571764c378c6df5ca254b8cd11ed8140"
+divergence = "fs-owner-thread"
 
 [items."fs/src/watcher.ts:Watcher.on"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._watcher.Watcher.on"
+hash = "ba65c1b54a76a7b2cd88389550b780ee00109ef6cfa9cbec0155a161603396e4"
 
 [items."fs/tests/index.spec.ts:<rest>"]
-status = "pending"
+status = "not-applicable"
+hash = "dc9ec7bf2f490fbcbe00502c0ab7ea271048893c092a6612fb42e8ffa391cc11"
+note = "Imports and the `describe` wrappers of the cases. Each translated case keeps its own ledger entry."
 
 [items."fs/tests/index.spec.ts:FakeWatch"]
-status = "pending"
+status = "not-applicable"
+hash = "adf677372e1ece66a9b8bc12379e309ebb83c0a88d46bfe5ca802db4c84ff357"
+note = "The pycordis fakes are `FakeProvider` and `FakeWatch` in `tests/fs_fakes.py`."
 
 [items."fs/tests/index.spec.ts:fakeProvider"]
-status = "pending"
+status = "not-applicable"
+hash = "0ef89441f432b3b017d573b3c5fbbb8775f488042e516301b5340b105a9965ba"
+note = "The pycordis fake is `FakeProvider` in `tests/fs_fakes.py`."
 

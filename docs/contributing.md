@@ -23,9 +23,11 @@ These rules decide every other choice.
   defect. Every intended difference has a row in the
   [divergence table](architecture.md#divergences-from-upstream) with the evidence its kind
   requires. Any other difference is a bug.
-- **No runtime dependencies**: `src/` imports only the standard library. Put a tool that only
-  tests use in the `dev` dependency group, and a tool that only docs use in the `docs` group. A
-  runtime dependency needs a stated reason.
+- **No required runtime dependencies**: `src/` imports only the standard library, except the
+  adapter module of an optional extra, which is the only module that imports the package of
+  the extra. A new extra needs a stated reason and the maintainer's approval. Put a tool that
+  only tests use in the `dev` dependency group, and a tool that only docs use in the `docs`
+  group.
 - **No event loop**: pycordis does not use `asyncio`. A scheduler that the host selects drives the
   lifecycle coroutines on one thread.
 - **Host neutrality**: the library never imports, names, or assumes a host application or GUI
