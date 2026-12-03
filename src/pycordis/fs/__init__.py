@@ -31,6 +31,7 @@ This module is not imported by `pycordis`: import it when you need it.
 """
 
 from pycordis.fs._errors import FsError
+from pycordis.fs._filter import compile_filter
 from pycordis.fs._service import (
     BaseProvider,
     FsProvider,
@@ -49,4 +50,5 @@ __all__ = [
     "WatchOptions",
     "WatchSink",
     "Watcher",
+    "compile_filter",
 ]

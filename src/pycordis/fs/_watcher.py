@@ -23,6 +23,9 @@ type WatchFilter = Sequence[str] | Callable[[str, bool], bool]
 A sequence holds glob patterns; a callable takes the path of an entry and a
 flag that tells whether it is a directory, and decides for one entry at a time.
 A filter of `None` keeps every entry.
+
+`compile_filter` turns a sequence of patterns into a callable of that shape,
+and documents the glob syntax and the keep rules a provider applies.
 """
 
 type _EventName = Literal["change", "ready", "error"]

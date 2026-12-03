@@ -518,7 +518,86 @@ glob case, files and directories
 
 **Docs**: the `compile_filter` docstring
 
-**Status**: ⏳ Not started
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `src/pycordis/fs/_filter.py` — `compile_filter`, and the glob engine behind it. A filter that
+  is a callable comes back unchanged. A sequence of patterns gives a predicate on the relative
+  path of an entry and whether it is a directory: each entry is read once into a rule (the
+  exclusion flag, the matcher, the base directory the pattern shares, and whether the ancestors
+  of an entry are tested), an entry is decided by the last rule that matches it or one of its
+  ancestors, and a directory is kept when an including rule after that decision can lead below
+  it. A trailing run of excluded rules stops the ancestor test, because no including rule can
+  lead below it. `_common_base` gives the literal directory prefix a pattern shares, and
+  `_regular_expression` translates the pattern: `*` and `?` stay inside one path segment, `**`
+  covers whole segments and also matches the directory above it (`src/**` matches `src`) and no
+  segment at all (`**/*.ts` matches `a.ts`), a glob does not reach a name that starts with a
+  dot unless the pattern names the dot, `[!abc]` is a negated set, and `\` makes one character
+  ordinary. An entry that leads outside the watch (absolute, or a `..` that survives
+  normalization) raises `TypeError` with the upstream message.
+- `src/pycordis/fs/__init__.py` — `compile_filter` is exported.
+- `src/pycordis/fs/_watcher.py` — the `WatchFilter` docstring names `compile_filter` as the
+  place the glob syntax and the keep rules are described.
+
+**Tests**:
+
+- `tests/test_fs.py` — 60 cases, no `upstream` marker: one parametrized case over 52
+  (filter, path, is-directory, result) rows that give the keep rules — the paths and the results
+  of the upstream example filter `["lib", "src/**/*.ts", "packages/*", "!**/.*",
+  "!src/log[!0-9].ts"]` file by file, including `packages/a/deep/file.js` kept through the
+  directory `packages/a`, a dotted name kept where the pattern names the dot, the ancestor that
+  keeps an entry no pattern matches (`lib/file.txt` kept by `lib`), the order of the last two
+  rules — `src/gen/keep.ts` kept by the last rule and `src/gen/other.ts` not kept at all, an
+  escaped bracket in a directory name, the trailing `**` that also matches the directory above
+  it, `**` alone, an unterminated `[` that names itself, and the empty filter that keeps
+  nothing; `compile_filter` on a callable gives that callable; the unchanged callable is not
+  rebuilt; four out-of-watch entries and two non-string entries raise `TypeError`, with the
+  reference message for the first and a plain message for the second; a filter that is a plain
+  string raises `TypeError` instead of reading one pattern per character.
+- Checked here: `uv run pytest tests/test_fs.py tests/test_docstrings.py` (102 passed), the full
+  `uv run pytest` (1850 passed), `ruff check .` and `ruff format --check .` clean.
+- The glob translation was checked against the ground truth of the matching library the
+  reference uses (the version upstream resolves) over 50 patterns and 55 names, and the keep
+  decision over 20 rule lists on every one of those names as a file and as a directory: the
+  matcher, the base directory, and the decision agreed on every case but the two divergences
+  below. The check script and its case table are in `/tmp/pm` (not in the repository).
+
+**Deviations**:
+
+- `_filter.py` is 339 lines, not ~120. The plan counted the decision rule alone; the file also
+  holds the glob-to-regular-expression translation for `*`, `?`, whole-segment `**`, bracket
+  sets, and escapes, which no planned file owned.
+- `conformance/ledger.toml` is not touched, though the ledger items for `toPredicate`,
+  `contains`, and `matchesUpward` now have a Python counterpart. Two of them point at the
+  `fs-watchdog` row, and that row lands with increment 3 and 4, which list `ledger.toml`; the
+  `fs-node/watch.spec.ts` filter items stay `pending` until the provider-driven filter tests
+  that are their Python counterpart arrive there. The unit test here asserts the keep rules and
+  carries no `upstream` marker.
+- Unsupported glob syntax is stated in the docstring and checked in the table above: a brace
+  list such as `{a,b}`, a POSIX class name such as `[[:alpha:]]`, an extglob group such as
+  `@(a|b)`, and a `[` that no `]` closes name themselves. Two cases follow from that, and both
+  are safe: for a name that carries `[` the reference also tries the name as written, so
+  `[abc]` does not match a name written `[abc]` here (escape it); for a pattern whose first glob
+  part is an unclosed bracket, such as `a/[a\]`, the base is shorter, so the descent test
+  reaches deeper and keeps more directories than the reference does. No entry the reference
+  rejects is kept.
+- The reference trims one trailing `/` from the pattern after normalizing it. Normalization
+  already removes it for every pattern that is accepted, so the trim is not coded.
+- A filter that is a plain string raises `TypeError` here. Iterated as a sequence it would give
+  the patterns `.`, `.`, `s`..., which keeps almost nothing and hides the mistake.
+
+**Manual validation**:
+
+- In an interactive `uv run python` session: `compile_filter(["lib", "src/**/*.ts", "!**/.*",
+  "!src/log[!0-9].ts"])`, then the upstream glob case. Files `lib/file.txt`, `src/index.ts`,
+  `src/deep/index.ts`, `src/log1.ts` were kept; `other.txt`, `src/index.js`, `src/logx.ts`,
+  `lib/.hidden.txt` were not. Directories `lib`, `src`, `src/deep` were kept, `nodir` was not,
+  and `src/.hidden` was not: the rule that matches it is `!**/.*`, and the only rule after that
+  one is excluded too, so no including rule can lead below it.
+- Same session: `compile_filter(["pkg/*"])("pkg/a/b", False)` and
+  `compile_filter(["src", "!src/gen", "src/gen/keep.ts"])("src/gen/keep.ts", False)` gave
+  `True`, and the same call on `src/gen/other.ts` gave `False`.
 
 ### Increment 3: Watchdog provider and the extra
 

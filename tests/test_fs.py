@@ -2,6 +2,7 @@
 
 import logging
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from pycordis.fs import (
     FsError,
     FsService,
     ProviderConfig,
+    compile_filter,
 )
 
 ROOT = os.path.abspath(os.sep)
@@ -609,3 +611,182 @@ def test_a_disposer_failure_during_a_move_reaches_the_error_listeners(
     pending.reject(boom)
 
     assert errors == [boom]
+
+
+# ---------------------------------------------------------------------------
+# Filter compilation
+# ---------------------------------------------------------------------------
+
+# The keep rules of a filter, as the path of an entry below a watch and the
+# type of that entry. Every line is the answer the rules of the filter give:
+# the path with the last match decides, and no path that no rule describes is
+# kept.
+_KEEP_RULES: list[tuple[Sequence[str], str, bool, bool]] = [
+    # The example filter of the user guide, file by file.
+    (
+        ["lib", "src/**/*.ts", "packages/*", "!**/.*", "!src/log[!0-9].ts"],
+        "lib/file.txt",
+        False,
+        True,
+    ),
+    (
+        ["lib", "src/**/*.ts", "packages/*", "!**/.*", "!src/log[!0-9].ts"],
+        "src/index.ts",
+        False,
+        True,
+    ),
+    (
+        ["lib", "src/**/*.ts", "packages/*", "!**/.*", "!src/log[!0-9].ts"],
+        "src/deep/index.ts",
+        False,
+        True,
+    ),
+    (
+        ["lib", "src/**/*.ts", "packages/*", "!**/.*", "!src/log[!0-9].ts"],
+        "src/log1.ts",
+        False,
+        True,
+    ),
+    (
+        ["lib", "src/**/*.ts", "packages/*", "!**/.*", "!src/log[!0-9].ts"],
+        "packages/a/deep/file.js",
+        False,
+        True,
+    ),
+    (
+        ["lib", "src/**/*.ts", "packages/*", "!**/.*", "!src/log[!0-9].ts"],
+        "lib/.hidden.txt",
+        False,
+        False,
+    ),
+    (
+        ["lib", "src/**/*.ts", "packages/*", "!**/.*", "!src/log[!0-9].ts"],
+        "src/index.js",
+        False,
+        False,
+    ),
+    (
+        ["lib", "src/**/*.ts", "packages/*", "!**/.*", "!src/log[!0-9].ts"],
+        "src/logx.ts",
+        False,
+        False,
+    ),
+    (
+        ["lib", "src/**/*.ts", "packages/*", "!**/.*", "!src/log[!0-9].ts"],
+        "other.txt",
+        False,
+        False,
+    ),
+    # A directory is kept for what may lie below it.
+    (
+        ["lib", "src/**/*.ts", "packages/*", "!**/.*", "!src/log[!0-9].ts"],
+        "packages",
+        True,
+        True,
+    ),
+    (
+        ["lib", "src/**/*.ts", "packages/*", "!**/.*", "!src/log[!0-9].ts"],
+        "src",
+        True,
+        True,
+    ),
+    # A dotted name, and the directory above it.
+    (
+        ["lib", "src/**/*.ts", "packages/*", "!**/.*", "!src/log[!0-9].ts"],
+        "src/.hidden",
+        True,
+        False,
+    ),
+    ([], "a", False, False),
+    ([], "a", True, False),
+    (["."], "any/name/at/all", False, True),
+    # A trailing `**` segment carries the separator, so a pattern that starts
+    # there reaches a name with no directory in front of it, and no name that
+    # starts with a dot.
+    (["**/*.ts"], "a.ts", False, True),
+    (["**/*.ts"], "src/a.ts", False, True),
+    (["**/*.ts"], ".hidden.ts", False, False),
+    (["**/*.ts"], "src/.hidden/a.ts", False, False),
+    (["src/**/*.ts"], "src/a.ts", False, True),
+    (["src/**/*.ts"], "a/src/b.ts", False, False),
+    # A pattern that names the dot reaches a dotted name, and its ancestors
+    # reach the entries below it.
+    (["**/.*"], ".hidden", True, True),
+    (["**/.*"], "src/.hidden", True, True),
+    (["**/.*"], "x/.y.ts", False, True),
+    (["**/.*"], "a/.hidden/b", False, True),
+    # An ancestor of the path decides the entry: `pkg/*` matches `pkg/a`.
+    (["pkg/*"], "pkg/a/b", False, True),
+    (["pkg/a"], "pkg/a/b/c.ts", False, True),
+    (["pkg/*"], "pkg", True, True),
+    # A rule whose base is a deeper directory reaches only below that base.
+    (["pkg/a"], "other/b", False, False),
+    # An ancestor decides an entry that no pattern matches itself.
+    (["!x", "y"], "x", False, False),
+    (["!x", "y"], "y", False, True),
+    (["!x", "y"], "z", False, False),
+    (["!a/b", "a/b/c"], "a/b", True, True),
+    (["!a/b", "a/b/c"], "a/b/c", False, True),
+    # The last match, and the descent that follows it.
+    (["src", "!src/gen", "src/gen/keep.ts"], "src/gen/keep.ts", False, True),
+    (["src", "!src/gen", "src/gen/keep.ts"], "src/gen/other.ts", False, False),
+    (["src", "!src/gen", "src/gen/keep.ts"], "src/index.ts", False, True),
+    (["a/b", "!a"], "a/b", False, True),
+    # A trailing `**` matches the directory above it as well, and `**` alone
+    # matches the path without naming the separator.
+    (["src/**"], "src", True, True),
+    (["src/**"], "src/a/b", False, True),
+    (["src/**"], "other", False, False),
+    (["**"], "a/b/c", False, True),
+    (["**"], ".hidden", False, False),
+    (["**"], "a/.hidden", False, True),
+    # An unterminated `[` names itself.
+    (["[abc"], "[abc", False, True),
+    (["[abc"], "abc", False, False),
+    # One escaped character names itself, and `?` takes one character that is
+    # not the separator.
+    (["pkg\\[one\\]/*.ts"], "pkg[one]/file.ts", False, True),
+    (["pkg\\[one\\]/*.ts"], "pkg[other]/file.ts", False, False),
+    (["?ain.ts"], "main.ts", False, True),
+    (["?ain.ts"], ".main.ts", False, False),
+    (["log[!0-9].ts"], "logx.ts", False, True),
+    (["log[!0-9].ts"], "log1.ts", False, False),
+]
+
+
+@pytest.mark.parametrize(
+    ("filter", "path", "is_directory", "expected"),
+    _KEEP_RULES,
+    ids=[f"{i}-{case[1]}" for i, case in enumerate(_KEEP_RULES)],
+)
+def test_the_compiled_filter_gives_the_keep_rules(
+    filter: Sequence[str], path: str, is_directory: bool, expected: bool
+) -> None:
+    assert compile_filter(filter)(path, is_directory) is expected
+
+
+def test_a_callable_filter_compiles_to_that_callable() -> None:
+    def keep(path: str, is_directory: bool) -> bool:
+        return is_directory
+
+    assert compile_filter(keep) is keep
+
+
+@pytest.mark.parametrize(
+    "entry",
+    ["../outside", "!../outside", "a/../../outside", "/absolute"],
+)
+def test_an_entry_outside_the_watched_directory_raises(entry: str) -> None:
+    with pytest.raises(TypeError, match="leads outside the watched directory"):
+        compile_filter([entry])
+
+
+@pytest.mark.parametrize("entry", [None, 123])
+def test_a_non_string_entry_raises(entry: object) -> None:
+    with pytest.raises(TypeError, match="a filter entry is a string"):
+        compile_filter([entry])  # type: ignore[list-item]
+
+
+def test_a_filter_that_is_a_plain_string_raises() -> None:
+    with pytest.raises(TypeError, match="not a string"):
+        compile_filter("src/**/*.ts")  # type: ignore[arg-type]
