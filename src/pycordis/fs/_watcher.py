@@ -66,6 +66,9 @@ class WatchSink:
     def __init__(self, scheduler: Scheduler, watcher: "Watcher") -> None:
         self._scheduler = scheduler
         self._watcher = watcher
+        # No lock is needed: `_closed` changes only from False to True. A provider
+        # thread that reads the old value still submits its event, and the delivery
+        # step reads the flag again before it dispatches.
         self._closed = False
 
     def change(self, path: str | os.PathLike[str]) -> None:

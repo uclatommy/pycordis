@@ -2,7 +2,7 @@
 
 import logging
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -219,6 +219,10 @@ def test_a_provider_takeover_failure_reaches_the_error_listeners(
     "fs/index.spec.ts::Fs::mount::stops the watch of the provider when the"
     " calling fiber ends"
 )
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::stops calling a listener once the calling "
+    "fiber is disposed"
+)
 def test_ending_the_watch_fiber_ends_the_watch(root: Context) -> None:
     root.use(FsService)
     fs = _fs(root)
@@ -321,6 +325,10 @@ def test_a_path_object_is_accepted_everywhere(fs: FsService) -> None:
     assert provider.calls[0].stopped
 
 
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::error::passes an error of a `change` "
+    "listener to the `error` listeners"
+)
 def test_a_sync_listener_failure_goes_to_the_error_listeners(fs: FsService) -> None:
     provider = FakeProvider()
     fs.mount(DATA, provider)
@@ -357,7 +365,12 @@ def test_a_failure_without_an_error_listener_is_logged(
     assert any("boom" in record.getMessage() for record in caplog.records)
 
 
-def test_a_failing_error_listener_does_not_loop(fs: FsService) -> None:
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::error::logs an error of an `error` listener"
+)
+def test_a_failing_error_listener_does_not_loop(
+    fs: FsService, caplog: pytest.LogCaptureFixture
+) -> None:
     provider = FakeProvider()
     fs.mount(DATA, provider)
     watcher = fs.watch(FILE)
@@ -374,9 +387,11 @@ def test_a_failing_error_listener_does_not_loop(fs: FsService) -> None:
     watcher.on("change", fail)
     watcher.on("error", error_listener)
 
-    provider.calls[0].sink.change(FILE)
+    with caplog.at_level(logging.WARNING, logger="pycordis"):
+        provider.calls[0].sink.change(FILE)
 
     assert calls == 1  # The failure of a listener is the last word, not a new event.
+    assert any("second boom" in record.getMessage() for record in caplog.records)
 
 
 def test_a_pending_deferred_failure_reports_later(fs: FsService) -> None:
@@ -400,6 +415,10 @@ def test_a_pending_deferred_failure_reports_later(fs: FsService) -> None:
     assert errors == [boom]
 
 
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::does not call a listener removed by another "
+    "one in the same dispatch"
+)
 def test_a_removed_listener_is_skipped_during_dispatch(fs: FsService) -> None:
     provider = FakeProvider()
     fs.mount(DATA, provider)
@@ -421,6 +440,10 @@ def test_a_removed_listener_is_skipped_during_dispatch(fs: FsService) -> None:
     assert order == ["first"]
 
 
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::stops calling a listener once the watch is "
+    "disposed"
+)
 def test_dispose_ends_the_watch_and_drops_queued_events(fs: FsService) -> None:
     provider = FakeProvider()
     fs.mount(DATA, provider)
@@ -438,6 +461,122 @@ def test_dispose_ends_the_watch_and_drops_queued_events(fs: FsService) -> None:
     for name in ("change", "ready", "error"):
         with pytest.raises(CordisError):
             watcher.on(name, lambda *_args: None)  # type: ignore[arg-type]
+
+
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::calls a `ready` listener added by another "
+    "one once"
+)
+def test_a_listener_added_during_a_dispatch_runs_in_the_next_one(fs: FsService) -> None:
+    provider = FakeProvider()
+    fs.mount(DATA, provider)
+    watcher = fs.watch(FILE)
+    calls: list[str] = []
+
+    def add(_path: str) -> None:
+        calls.append("add")
+        watcher.on("change", lambda path: calls.append("added"))
+
+    watcher.on("change", add)
+    provider.calls[0].sink.change(FILE)
+    assert calls == ["add"]  # Not run by the dispatch that added it.
+
+    calls.clear()
+    provider.calls[0].sink.change(FILE)
+    # The list a dispatch runs is the list of its start, so the added listener
+    # runs once, in the dispatch after the one that added it.
+    assert calls == ["add", "added"]
+
+
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::calls a function added again after its removal"
+    " once for `ready`"
+)
+def test_a_listener_removed_and_added_again_in_one_dispatch_runs_once(
+    fs: FsService,
+) -> None:
+    provider = FakeProvider()
+    fs.mount(DATA, provider)
+    watcher = fs.watch(FILE)
+    calls: list[str] = []
+    stop_target: list[Callable[[], None]] = []
+    replaced = False
+
+    def target(_path: str) -> None:
+        calls.append("target")
+
+    def first(_path: str) -> None:
+        nonlocal replaced
+        calls.append("first")
+        if replaced:
+            return
+        replaced = True
+        stop_target[0]()  # Remove it, then add it again, in the same dispatch.
+        stop_target.append(watcher.on("change", target))
+
+    watcher.on(
+        "change", first
+    )  # Runs first in a dispatch, so it can replace the other.
+    stop_target.append(watcher.on("change", target))
+
+    provider.calls[0].sink.change(FILE)
+    assert calls == ["first"]
+
+    provider.calls[0].sink.change(FILE)
+    assert calls == ["first", "first", "target"]
+
+
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::calls a function added again in the same "
+    "dispatch"
+    " once for `ready`"
+)
+def test_a_listener_added_and_removed_in_one_dispatch_never_runs(fs: FsService) -> None:
+    provider = FakeProvider()
+    fs.mount(DATA, provider)
+    watcher = fs.watch(FILE)
+    calls: list[str] = []
+
+    def never(_path: str) -> None:
+        calls.append("never")
+
+    def first(_path: str) -> None:
+        calls.append("first")
+        stop = watcher.on("change", never)
+        stop()
+
+    watcher.on("change", first)
+    provider.calls[0].sink.change(FILE)
+    provider.calls[0].sink.change(FILE)
+
+    assert calls == ["first", "first"]
+
+
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::error::does not call an `error` listener removed"
+    " by another one in the same dispatch"
+)
+def test_an_error_listener_removed_during_the_dispatch_is_skipped(
+    fs: FsService,
+) -> None:
+    provider = FakeProvider()
+    fs.mount(DATA, provider)
+    watcher = fs.watch(FILE)
+    calls: list[str] = []
+
+    def remove_second(_error: BaseException) -> None:
+        calls.append("first")
+        stop_second()
+
+    def second(_error: BaseException) -> None:
+        calls.append("second")
+
+    watcher.on("error", remove_second)
+    stop_second = watcher.on("error", second)
+
+    provider.calls[0].sink.error(ValueError("boom"))
+
+    assert calls == ["first"]
 
 
 @pytest.mark.parametrize("source", ["watcher", "fiber"])
@@ -497,6 +636,10 @@ def test_an_async_listener_runs_only_on_the_watch_fiber() -> None:
     assert errors == [boom]
 
 
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::calls a `ready` listener added after the "
+    "initial scan asynchronously"
+)
 def test_a_ready_listener_added_later_runs_in_a_later_step() -> None:
     scheduler, fs = _pump_fs()
     provider = FakeProvider()
@@ -565,6 +708,10 @@ def test_a_callable_filter_reaches_the_provider_options(fs: FsService) -> None:
     assert provider.calls[0].options.filter is keep
 
 
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::error::passes an error of the watcher to "
+    "the `error` listeners instead of logging it"
+)
 def test_a_sink_error_event_goes_to_the_error_listeners(fs: FsService) -> None:
     provider = FakeProvider()
     fs.mount(DATA, provider)
@@ -578,6 +725,10 @@ def test_a_sink_error_event_goes_to_the_error_listeners(fs: FsService) -> None:
     assert errors == [boom]
 
 
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::error::logs an error of the watcher without "
+    "an `error` listener"
+)
 def test_a_sink_error_event_without_an_error_listener_is_logged(
     fs: FsService, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -754,6 +905,18 @@ _KEEP_RULES: list[tuple[Sequence[str], str, bool, bool]] = [
 ]
 
 
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::decides an entry by the last pattern that matches it or one of its ancestors"  # noqa: E501
+)
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::descends into a directory whose name a pattern escapes"  # noqa: E501
+)
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::keeps no entry with an empty `filter`"  # noqa: E501
+)
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::selects the files by glob patterns relative to the watched directory"  # noqa: E501
+)
 @pytest.mark.parametrize(
     ("filter", "path", "is_directory", "expected"),
     _KEEP_RULES,
@@ -772,6 +935,9 @@ def test_a_callable_filter_compiles_to_that_callable() -> None:
     assert compile_filter(keep) is keep
 
 
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::rejects a `filter` entry leading outside the watched directory"  # noqa: E501
+)
 @pytest.mark.parametrize(
     "entry",
     ["../outside", "!../outside", "a/../../outside", "/absolute"],

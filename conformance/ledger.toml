@@ -5611,106 +5611,175 @@ status = "pending"
 status = "pending"
 
 [items."fs-node/message:InvalidPath"]
-status = "pending"
+status = "ported"
+hash = "c873e2a338681b07835161f8372d4feb7f3bb965292586e1373d89efa62159d2"
+note = "The code of the `FsError` for a path or a mount prefix that is not absolute."
 
 [items."fs-node/message:IsADirectory"]
 status = "pending"
 
+
 [items."fs-node/message:NotADirectory"]
 status = "pending"
 
+
 [items."fs-node/message:filter entry {} leads outside the watched directory"]
-status = "pending"
+status = "ported"
+hash = "80ac3f6b408b7860f51e95f4aaeade9e9983778a1048e7666816d7bec870fdfc"
+note = "src/pycordis/fs/_filter.py keeps the upstream text for a filter entry that leaves the watched directory."
 
 [items."fs-node/src/error.ts:<rest>"]
-status = "pending"
+status = "not-applicable"
+hash = "e2fd35858bd95d5b79097acbffdd38124d9e038f992facb3e343e7d64d0b3a78"
+note = "Imports, error code names, and the TypeScript error classes and type declarations."
 
 [items."fs-node/src/error.ts:Operation"]
 status = "pending"
 
+
 [items."fs-node/src/error.ts:getCode"]
 status = "pending"
+
 
 [items."fs-node/src/error.ts:toFsError"]
 status = "pending"
 
+
 [items."fs-node/src/index.ts:<rest>"]
-status = "pending"
+status = "not-applicable"
+hash = "2b8571adc047007ed136ff4e97734b0844dcabfb32a4f2bbc70238b9c4a750bf"
+note = "Imports and the type declarations of the TypeScript module."
 
 [items."fs-node/src/index.ts:CHUNK_SIZE"]
 status = "pending"
 
+
 [items."fs-node/src/index.ts:NodeFs"]
-status = "pending"
+status = "adapted"
+target = "pycordis.fs._service.FsService"
+hash = "86d174155eb22993904e185f0a8fe12e4967fc02ef850552572f64b3e0330acb"
+divergence = "fs-watchdog"
+note = "pycordis splits the class in two: `FsService` owns the mounts, the routing, and the watchers, and `WatchdogProvider` owns the operating-system connection."
 
 [items."fs-node/src/index.ts:NodeFs.access"]
 status = "pending"
 
+
 [items."fs-node/src/index.ts:NodeFs.constructor"]
-status = "pending"
+status = "adapted"
+target = "pycordis.fs.watchdog.WatchdogProvider.__init__"
+hash = "625a42b260a1e22679cffcf15c089900028d298998b358632b6a538a6d243afe"
+divergence = "fs-watchdog"
+note = "A provider component mounts itself in its constructor, at the prefix its config gives. Test: `test_a_component_can_mount_itself_with_a_config` in tests/test_fs.py."
 
 [items."fs-node/src/index.ts:NodeFs.read"]
 status = "pending"
 
+
 [items."fs-node/src/index.ts:NodeFs.remove"]
 status = "pending"
+
 
 [items."fs-node/src/index.ts:NodeFs.rename"]
 status = "pending"
 
+
 [items."fs-node/src/index.ts:NodeFs.watch"]
-status = "pending"
+status = "adapted"
+target = "pycordis.fs.watchdog.WatchdogProvider.watch"
+hash = "5418fcded8c5bd892fb292d22e5c2df3e323e032036f0f4fb872d25b39668eab"
+divergence = "fs-watchdog"
+note = "The connection watches the path that the watch holds and reports that path."
 
 [items."fs-node/src/index.ts:NodeFs.write"]
 status = "pending"
 
+
 [items."fs-node/src/index.ts:assertDirectory"]
 status = "pending"
+
 
 [items."fs-node/src/index.ts:assertFile"]
 status = "pending"
 
+
 [items."fs-node/src/index.ts:call"]
 status = "pending"
 
+
 [items."fs-node/src/index.ts:default"]
-status = "pending"
+status = "not-applicable"
+hash = "bc5e6e3a941336c6e3aa0dfd1314f06fb16942af80a4df2adfad397f687b3ca7"
+note = "The default export of the TypeScript module, which registers the `fs` service. A pycordis host mounts a provider itself or loads `WatchdogProvider`."
 
 [items."fs-node/src/index.ts:driveRelative"]
-status = "pending"
+status = "not-applicable"
+hash = "868ae9c3c2a9ab7f8c18a9416790b6f82fd3eb5071a5ca1bd7348de7fe6e4362"
+note = "A rule for a Windows URL that resolves to a drive-relative path. pycordis paths are not URLs; see the fs-paths divergence."
 
 [items."fs-node/src/index.ts:invalidPath"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._service.FsService.resolve"
+hash = "75e4ce3435eb69a397d4938d6690783a0379c86672627fdc1b9cef53a8c8e783"
+note = "`resolve` rejects a path that is not absolute with `FsError` code `InvalidPath`. Tests: `test_resolve_rejects_a_relative_path` and `test_mount_with_a_relative_prefix_raises_invalid_path` in tests/test_fs.py."
 
 [items."fs-node/src/index.ts:run"]
 status = "pending"
 
+
 [items."fs-node/src/index.ts:toEntry"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs.watchdog._as_entry"
+hash = "647b30de8e8bcb8bac84dc841f5b1b74564e0e7673732ed50ba0d4e04635b058"
+note = "The name that a filter sees: a path relative to the watched directory, with `/` separators."
 
 [items."fs-node/src/index.ts:toPath"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._service.FsService.resolve"
+hash = "35fd6f7b65f02dab4cfe58e051d2d924fd43ddfc2b3c0a8ad8d28ab741611ef5"
+note = "The location of a watch, normalized to an absolute path with `os.path.normpath`."
 
 [items."fs-node/src/index.ts:trailingSeparators"]
-status = "pending"
+status = "not-applicable"
+hash = "d7a19ed93f585bc90935bf030dd674b74deb3f6fa9b61689ff9c24714af76abe"
+note = "The URL rule for a trailing separator. `os.path.normpath` removes it for a pycordis path; see the fs-paths divergence."
 
 [items."fs-node/src/watcher.ts:<rest>"]
-status = "pending"
+status = "not-applicable"
+hash = "4a1239ada29d441726e11d8084c936d8b69a43e2917c38eca991da65b3795b07"
+note = "Imports and the TypeScript interface declarations of the module."
 
 [items."fs-node/src/watcher.ts:Rule"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._filter._Rule"
+hash = "4d71b6bfb70abb90071701982457781ef5292c0dbde9196e98fb35638d8f70d6"
+note = "One compiled filter entry, in src/pycordis/fs/_filter.py."
 
 [items."fs-node/src/watcher.ts:contains"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._filter._at_or_below"
+hash = "87bbf7d8f6b2a7cc583a428a5f00d5ad8c42f85385bf240b0942845c3264484c"
+note = "The containment test of a normalized path, in src/pycordis/fs/_filter.py."
 
 [items."fs-node/src/watcher.ts:matchesUpward"]
-status = "pending"
+status = "ported"
+target = "pycordis.fs._filter._matches_upward"
+hash = "7fd6a9825e78002aa786346c2cdbd62c27490ae6c8d1f8490d35eb11cf452e26"
+note = "The ancestor test of a compiled pattern, in src/pycordis/fs/_filter.py."
 
 [items."fs-node/src/watcher.ts:toPredicate"]
-status = "pending"
+status = "adapted"
+target = "pycordis.fs._filter.compile_filter"
+hash = "94f1a21476ba012e97e1dab9b0f4a5e25cc0b7e78a79e0ee5f89114fe9cd40a1"
+divergence = "fs-watchdog"
+note = "A compiled filter answers for one entry name and its type, and rejects an entry that leads outside the watched directory while it compiles."
 
 [items."fs-node/src/watcher.ts:watchPath"]
-status = "pending"
+status = "adapted"
+target = "pycordis.fs.watchdog._Dispatch._reached"
+hash = "662919c1a66eb2930eea676ce523da4d46badd642dceef3e177dff74ab69acea"
+divergence = "fs-watchdog"
+note = "The provider decides, for one operating-system path, whether it is the watched path or lies below it, and whether the filter lets it reach the watch."
 
 [items."fs-node/tests/file.spec.ts:<rest>"]
 status = "pending"
@@ -5728,121 +5797,216 @@ status = "pending"
 status = "pending"
 
 [items."fs-node/tests/watch.spec.ts:<rest>"]
-status = "pending"
+status = "not-applicable"
+hash = "ac85ce64679d338f6ceee369b89a65f431d134f2f04c27317eb351c158cdd3a4"
+note = "Imports and the type declarations of the upstream test file."
 
 [items."fs-node/tests/watch.spec.ts:fixture"]
-status = "pending"
+status = "not-applicable"
+hash = "af2fb795e9b33ffa294b18ba9eac67840fb1803cbd75da1898b6ac63e0f88c32"
+note = "A helper of the upstream test file. The tests use the pytest `tmp_path` fixture and the harness in tests/test_fs_node_watch.py."
 
 [items."fs-node/tests/watch.spec.ts:testDir"]
-status = "pending"
+status = "not-applicable"
+hash = "05c0a5e69137a6b19b176dbb8f0ad2581c46f3d7e518a47d4e6a93edd3b68ef1"
+note = "A helper of the upstream test file that returns its temporary directory. The tests use the pytest `tmp_path` fixture."
 
 [items."fs-node/tests/watch.spec.ts:touch"]
-status = "pending"
+status = "not-applicable"
+hash = "b735561c6db119ff2e8401e7105784332647ff9e7b7cc8fe63dbc4419d4acd33"
+note = "A helper of the upstream test file that changes a file below the watched directory. The harness in tests/test_fs_node_watch.py writes a file there."
 
 [items."fs-node/tests/watch.spec.ts:waitFor"]
-status = "pending"
+status = "not-applicable"
+hash = "8c157b89e9fbb722dd13e6e7a02290e6213c807b68801864616db2c8916ce8d2"
+note = "A helper of the upstream test file that waits for a promise. The harness in tests/test_fs_node_watch.py waits on the scheduler, with a timeout."
 
 [items."fs-node/tests/watch.spec.ts:watch"]
-status = "pending"
+status = "not-applicable"
+hash = "f1791f3677c016c2f4e379ed6d96c5f45c4a1a8e11e31e0381d7f43631299c72"
+note = "A helper of the upstream test file that starts a watch and collects its reports. The harness in tests/test_fs_node_watch.py does the same for every test."
 
 [items."fs-node/tests/watch.spec.ts:write"]
-status = "pending"
+status = "not-applicable"
+hash = "175b0993b632a33ae20f496d4c6fae35fe25553d94147cb055c0dfa45daa0d3e"
+note = "A helper of the upstream test file that creates a file below the watched directory. The harness in tests/test_fs_node_watch.py creates it and returns its path."
 
 [items."fs-node/watch.spec.ts::Fs::path::accepts a directory URL with a trailing slash as a object"]
-status = "pending"
+status = "not-applicable"
+hash = "ab7e5e9d55e88e8a5c2a13b599f343ba1b0c26e58f3161013619a392860ddcd3"
+note = "pycordis paths are not URLs; os.path.normpath removes a trailing separator."
 
 [items."fs-node/watch.spec.ts::Fs::path::accepts a directory URL with a trailing slash as a string"]
-status = "pending"
+status = "not-applicable"
+hash = "ab7e5e9d55e88e8a5c2a13b599f343ba1b0c26e58f3161013619a392860ddcd3"
+note = "pycordis paths are not URLs; os.path.normpath removes a trailing separator."
 
 [items."fs-node/watch.spec.ts::Fs::path::accepts a file URL"]
-status = "pending"
+status = "not-applicable"
+hash = "a62938925c6876d2127a718b5fbc162317751c3573d031f110de3f36201bc276"
+note = "pycordis paths are not URLs; see the fs-paths divergence."
 
 [items."fs-node/watch.spec.ts::Fs::path::matches paths that differ in case on Windows"]
-status = "pending"
+status = "not-applicable"
+hash = "9bfe008301d4159624b3b6bf4fb5021d51620158b09399ef0c7c567a4b013fc2"
+note = "`FsService.resolve` applies `os.path.normcase`, which folds case only on Windows, and no pycordis host here runs a Windows file system."
 
 [items."fs-node/watch.spec.ts::Fs::path::rejects a file URL that resolves to a drive-relative path"]
-status = "pending"
+status = "not-applicable"
+hash = "dcf3f71c8e6970d039e5a6ad79aab3e554bf3260b35dc1d32fa7c1d9bb676d2e"
+note = "pycordis paths are not URLs, and a relative path raises `InvalidPath` before routing."
 
 [items."fs-node/watch.spec.ts::Fs::path::watches the local path of a relative reference against the calling context"]
-status = "pending"
+status = "not-applicable"
+hash = "4838906e043c0b754bd85204866d4b4e1e7dca2c0ffa63ddcb6189c75f72b8d6"
+note = "pycordis has no base URL to resolve a reference against; a relative path raises `InvalidPath`, and an absolute location is normalized without a base. Test: `test_watch_resolves_the_location_it_routes` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::applies `filter` to each watch on its own"]
-status = "pending"
+status = "adapted"
+hash = "d701a1a89b94a9ce825d32ca2f21b4057689bcbf195e25bd03ac240833567a25"
+divergence = "fs-watchdog"
+note = "Each connection compiles its own filter, and no rule is shared between connections. Test: `test_two_connections_of_one_tree_keep_their_own_filter` in tests/test_fs_node_watch.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::calls a `ready` listener added after the initial scan asynchronously"]
-status = "pending"
+status = "ported"
+hash = "7337afff1bf298f03dc6a17fcbb8cfac24c87a4cf59bda8f415b243e1f1358a3"
+note = "Test: `test_a_ready_listener_added_later_runs_in_a_later_step` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::calls a `ready` listener added by another one once"]
-status = "pending"
+status = "adapted"
+hash = "a3afe7b90ab52af45283d090c064d5074b145ca7afa74f97c90655dff25e0f5a"
+divergence = "fs-watch-ready"
+note = "A dispatch reads the listener list once, so a listener that a `ready` listener adds runs in the next step. pycordis reaches that result with one listener list, so the test adds the listener from a later step. Test: `test_a_listener_added_during_a_dispatch_runs_in_the_next_one` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::calls a function added again after its removal once for `ready`"]
-status = "pending"
+status = "adapted"
+hash = "1ac39b886fe124de67466f0942f3fb8c29cb77e79f54c5977917516303dc5f90"
+divergence = "fs-watch-ready"
+note = "A dispatch reads the listener list once, so a listener that another listener removes and adds again runs in the next dispatch. Test: `test_a_listener_removed_and_added_again_in_one_dispatch_runs_once` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::calls a function added again in the same dispatch once for `ready`"]
-status = "pending"
+status = "adapted"
+hash = "6383105dac1d99ea92cb5f971c7cb0829b44169042ffb15f046497fbb1d3d065"
+divergence = "fs-watch-ready"
+note = "A dispatch reads the listener list once, so a listener that another listener adds and removes in the same dispatch is not called. Test: `test_a_listener_added_and_removed_in_one_dispatch_never_runs` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::decides an entry by the last pattern that matches it or one of its ancestors"]
-status = "pending"
+status = "adapted"
+hash = "994d3cb09ab031e59729a66351cdcd49f669f44e0b62ae9d733e0a830a972647"
+divergence = "fs-watchdog"
+note = "`compile_filter` owns the rule. Test: `test_the_compiled_filter_gives_the_keep_rules` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::descends into a directory whose name a pattern escapes"]
-status = "pending"
+status = "adapted"
+hash = "b3178db4f14f119c67f1ac9da092ab71697fac69015bff38b9faef13a4e9efb8"
+divergence = "fs-watchdog"
+note = "The rule answers for the ancestor directories of an entry, including a name that no pattern selects. Test: `test_the_compiled_filter_gives_the_keep_rules` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::does not apply `filter` to a watched file"]
-status = "pending"
+status = "adapted"
+hash = "66172fc651f229e4d30ec97bde563e4e2a8a8d5bbb2f52501018998394a9a95f"
+divergence = "fs-watchdog"
+note = "A file watch ignores the filter. Test: `test_a_filter_does_not_hide_a_watched_file` in tests/test_fs_node_watch.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::does not apply `filter` to the watched directory"]
-status = "pending"
+status = "adapted"
+hash = "c3fbecc519892ee1442e7a6f3f12909316242cc58607387b6e8aa070ec2b066a"
+divergence = "fs-watchdog"
+note = "An operating-system report of the watched directory is an event of the watch, not an event below it, so the filter does not decide it. Test: `test_the_filter_gets_the_entry_path_and_its_type` and `test_a_directory_of_the_filter_blocks_the_events_below_it` in tests/test_fs_node_watch.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::does not call a listener removed by another one in the same dispatch"]
-status = "pending"
+status = "ported"
+hash = "54096e895eb09798d925d8453a224859bd9326675ec02406a7f009a118201551"
+note = "A dispatch reads the listener list once. Test: `test_a_removed_listener_is_skipped_during_dispatch` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::error::does not call an `error` listener removed by another one in the same dispatch"]
-status = "pending"
+status = "ported"
+hash = "89e15d3ca5ec398244d9415eba3a948a9995b1760623affadc1a77a6cb11c53f"
+note = "The `error` listeners use the same dispatch. Test: `test_an_error_listener_removed_during_the_dispatch_is_skipped` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::error::logs an error of an `error` listener"]
-status = "pending"
+status = "ported"
+hash = "56009b3f81d52ab3dc2cd1c8465e8d24cd08cc027e3b90cdb094c41a61b24be9"
+note = "Test: `test_a_failing_error_listener_does_not_loop` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::error::logs an error of the watcher without an `error` listener"]
-status = "pending"
+status = "ported"
+hash = "d70c1130c81fcaae92a82230825ace9b9c5ce36f678486d7b8a0ff62673d02ed"
+note = "Test: `test_a_sink_error_event_without_an_error_listener_is_logged` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::error::passes an error of a `change` listener to the `error` listeners"]
-status = "pending"
+status = "ported"
+hash = "34feb582175b2dceb72190748b5dfa03b099c272cf08d4bbe2f20f301b211e72"
+note = "Test: `test_a_sync_listener_failure_goes_to_the_error_listeners` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::error::passes an error of the watcher to the `error` listeners instead of logging it"]
-status = "pending"
+status = "ported"
+hash = "8c4189017fb382168b560397f0b81f65e7cd4897831044c344a6dfbe55bb573d"
+note = "A provider error reaches the sink, and the sink gives it to the `error` listeners. Test: `test_a_sink_error_event_goes_to_the_error_listeners` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::keeps no entry with an empty `filter`"]
-status = "pending"
+status = "adapted"
+hash = "a10aa6448d3fcc430c42d07dc7cc3d024f0cc8f9bb688d6ded0aec59a54ccded"
+divergence = "fs-watchdog"
+note = "An empty list compiles to the rule that keeps nothing, and the watch reports nothing. Test: `test_an_empty_filter_reports_no_change` in tests/test_fs_node_watch.py and `test_the_compiled_filter_gives_the_keep_rules` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::keeps watching a file replaced through renames"]
-status = "pending"
+status = "adapted"
+hash = "b513e2242227788ed97f1f48cce868d9d11d1d3d51b63c184a997565e483aedd"
+divergence = "fs-watchdog"
+note = "A source and a destination rename of the watched path becomes one report of the path the watch holds. Test: `test_atomic_replace_leaves_the_watch_in_place` in tests/test_fs_node_watch.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::passes `filter` the paths relative to the watched directory and their types"]
-status = "pending"
+status = "adapted"
+hash = "49cec4f9fcc00f799a55fb7b44ed732440dc66589afa43843d97ef63705dea7d"
+divergence = "fs-watchdog"
+note = "The filter of a directory watch answers for one entry name at a time, with the type of that entry. Test: `test_the_filter_gets_the_entry_path_and_its_type` in tests/test_fs_node_watch.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::rejects a `filter` entry leading outside the watched directory"]
-status = "pending"
+status = "adapted"
+hash = "ad7f82eb1dc2d8f35d406e699b8d20803f50e23011fb8d13b90d310e3e6b16c4"
+divergence = "fs-watchdog"
+note = "`compile_filter` rejects the entry. Test: `test_an_entry_outside_the_watched_directory_raises` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::reports the changed file of a watched directory"]
-status = "pending"
+status = "adapted"
+hash = "9a17ad41e88162148bdda9b0bfefbea22089d44e355139773cc7f6c249cedff2"
+divergence = "fs-watchdog"
+note = "A watch of a directory reports the path of that directory, not the path of the entry that changed. Tests: `test_a_watched_directory_reports_its_own_path` and `test_a_change_of_a_directory_entry_reports_the_directory` in tests/test_fs_node_watch.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::runs every callback registered for the same path"]
-status = "pending"
+status = "adapted"
+hash = "80190a118ecbd69f3d1db63fae0d1c5b2d2bcb4871afed1e69c87956ffadf5d5"
+divergence = "fs-watchdog"
+note = "Every watch of a path gets its own connection and its own report of its own path. Test: `test_every_watcher_of_one_path_reports_the_change` in tests/test_fs_node_watch.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::selects the files by glob patterns relative to the watched directory"]
-status = "pending"
+status = "adapted"
+hash = "90cad2de8661f7842ff6f68b6a1ac6ce3b207eeef54f00c25c5ef98351805e1e"
+divergence = "fs-watchdog"
+note = "`compile_filter` owns the rule of a pattern list, and a directory watch reports its own path when a kept entry below it changes. Tests: `test_a_filter_selects_the_watches_below_the_directory` in tests/test_fs_node_watch.py and `test_the_compiled_filter_gives_the_keep_rules` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::stops calling a listener once the calling fiber is disposed"]
-status = "pending"
+status = "ported"
+hash = "e688b99a01fb47ef3b2c2a00c7404e6e4a5062364460548e30f056806d348522"
+note = "The watch is an effect of the fiber that created it. Test: `test_ending_the_watch_fiber_ends_the_watch` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::stops calling a listener once the watch is disposed"]
-status = "pending"
+status = "ported"
+hash = "38bc12fd76a6f39ae4e32880566699e0548a62485e7ce42b342043f2ca572f1e"
+note = "The end closes the sink before the stop call, and an event that is still queued is dropped. Tests: `test_dispose_ends_the_watch_and_drops_queued_events` in tests/test_fs.py and `test_a_ended_watch_reports_no_change` in tests/test_fs_node_watch.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::treats a file replaced with a symbolic link to a directory as a directory"]
-status = "pending"
+status = "adapted"
+hash = "b8799cf2b3fed965fe973a1139347e8bb8044e5ae6f1523f0c9dbe6baeed7191"
+divergence = "fs-watchdog"
+note = "The connection follows the new link of the same path and reports the path of the watch. Test: `test_a_watched_file_replaced_with_a_link_reports_the_new_watch` in tests/test_fs_node_watch.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::treats a symbolic link to a directory as a directory"]
-status = "pending"
+status = "adapted"
+hash = "93c485faeee718753afb6e1a3e6df654e117250a9302ef534f5f77b33e3f55d2"
+divergence = "fs-watchdog"
+note = "The provider schedules the watch with `follow_symlink=True`, and the report names the path of the watch. Test: `test_a_change_through_a_link_to_a_directory_reports_the_watch` in tests/test_fs_node_watch.py."
 
 [items."fs/index.spec.ts::Fs::file::reads the content of a stream in several forms"]
 status = "diverged"

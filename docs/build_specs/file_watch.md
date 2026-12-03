@@ -9,7 +9,7 @@ release; spec 1 of 2 (see [Dependencies](#dependencies))
 
 Add the public module `pycordis.fs`, with a service `fs` that watches files through mounted
 providers and delivers each event on the owner thread, and the optional provider
-`pycordis.fs.watchdog` (extra `pycordis[watchdog]`). Also add `HmrConfig.watch`, which reloads
+`pycordis.fs.watchdog` (extra `pycordis2[watchdog]`). Also add `HmrConfig.watch`, which reloads
 changed modules after a debounce window and retries the paths of an aborted unit.
 
 ## Architecture
@@ -102,7 +102,7 @@ reaches a listener, so an event after the inverse ran cannot be represented.
 
 `pycordis/fs/watchdog.py` is a public module, and the only module that imports `watchdog`.
 `pycordis` and `pycordis.fs` do not import it. Without the extra, `import pycordis.fs.watchdog`
-raises `ImportError` that names `pip install 'pycordis[watchdog]'`, chained to the original
+raises `ImportError` that names `pip install 'pycordis2[watchdog]'`, chained to the original
 error.
 
 - **Threads**: each provider has one `watchdog` `Observer`, and one worker thread named
@@ -125,10 +125,13 @@ error.
     added file.
   - The provider selects the strategy by the observer class that `watchdog` selects, not by
     `sys.platform`.
-- **Events** (Decision 10): a `FileModifiedEvent` reports `change` for its `src_path`. A
-  `FileMovedEvent` reports `change` for its `dest_path` (a file replaced through a rename). A
-  created, deleted, or closed file event reports nothing, as upstream. Directory events only
-  drive the schedule strategy.
+- **Events** (Decision 10): a `FileModifiedEvent` or a `FileMovedEvent` whose path or rename
+  destination reaches the watched path starts one report of the path the watch holds; a
+  `DirModifiedEvent` for the watched directory reaches an unfiltered watch, and a directory
+  event reaches no filtered watch, because a filter names the entries below the directory. A
+  created, deleted, or closed file event, and a `watchdog` synthetic event, report nothing, as
+  upstream. The report timer holds one report per connection, so a burst of events for one
+  watch gives one `change` (see Decision 1).
 - **Watched file**: a watched path that is not a directory, also a missing path, is watched
   through its directory, with no recursion, and only events of that path are kept. This keeps
   the watch through a replacement by rename (`keeps watching a file replaced through renames`).
@@ -143,13 +146,13 @@ error.
   cannot reach `error`; the docstring states this.
 - **Mount**: `WatchdogProvider` is a `BaseProvider`. `WatchdogConfig.mount=None` mounts it at
   `os.path.abspath(os.sep)`, the root of the drive of the working directory.
-- **Packaging**: `[project.optional-dependencies] watchdog = ["watchdog>=<lower bound>"]`. The
-  lower bound is the oldest release that supports Python 3.12 and the event classes above, and
-  whose inotify emitters share one inotify file descriptor. 7.1.1 has the shared descriptor
-  (`InotifyFD`); in a release with one inotify instance for each emitter, the per-directory
-  strategy reaches the `max_user_instances` limit (128 by default). Check the oldest such
-  release at implementation. The `dev` dependency group installs `watchdog`, so the full suite
-  runs the provider tests.
+- **Packaging**: `[project.optional-dependencies] watchdog = ["watchdog>=7.0.0"]`, and the
+  `dev` group installs it too, so the suite runs the provider tests. Increment 3 builds the
+  recursive strategy, which needs one inotify file descriptor per provider, so it does not
+  reach the `max_user_instances` limit. When increment 4 adds the per-directory strategy,
+  check the descriptor sharing of the oldest release that still supports Python 3.12 on a
+  Linux run, and raise the bound if one emitter needs one instance. The bound is the release
+  the development environment resolves (7.0.0 at authoring, 7.1.x current).
 
 ### Hmr watch (Decisions 5, 7)
 
@@ -192,7 +195,7 @@ The maintainer accepted Decisions 1–8 and 10–13. Decision 9 is open.
      `hmr/message:another HMR instance is active in this thread`).
 3. **Provider: `watchdog` as an optional extra.** pycordis has no polling code. The provider
    `WatchdogProvider` uses the native events of the operating system through `watchdog`,
-   installed with `pycordis[watchdog]`. Critical Rule 2 permits this extra: only
+   installed with `pycordis2[watchdog]`. Critical Rule 2 permits this extra: only
    `pycordis.fs.watchdog` imports the package. A host without the extra writes its own provider
    on `FsProvider` and `WatchSink`. This is the adaptation `fs-watchdog`.
 4. **Owner-thread delivery through `WatchSink`.** The `improvement` row `fs-owner-thread`
@@ -400,19 +403,20 @@ change.
   a host batch with `ctx["debounce"]`, the `watchdog` extra, and how to write a provider.
   "Reload modules" changes "The host watches its own files" to describe `HmrConfig.watch`, and
   keeps the rule that the edges of a module are read when the module is first seen.
-- **Getting started and README**: install with `pycordis[watchdog]`; the "no dependencies"
+- **Getting started and README**: install with `pycordis2[watchdog]`; the "no dependencies"
   statements say that the base install has none and that one optional extra exists.
 - **Architecture**:
   - Module map: `fs/src` maps to `src/pycordis/fs/`, and `fs-node/src` maps to
     `pycordis/fs/watchdog.py` and `_filter.py`.
-  - Divergence rows: `fs-paths`, `fs-files`, `fs-watchdog`, `fs-owner-thread`.
+  - Divergence rows: `fs-paths`, `fs-files`, `fs-watchdog`, `fs-watch-ready`,
+    `fs-owner-thread`.
   - Change the `hmr-watch` row.
 - **Nav**: `scripts/gen_ref_pages.py` adds the API pages and their nav entries.
 
 ## Dependencies
 
 - **Required**: none. The inventory already covers `fs` and `fs-node` (198 `pending` entries).
-- **Optional**: `watchdog`, through the extra `pycordis[watchdog]`. Reason: native file events
+- **Optional**: `watchdog`, through the extra `pycordis2[watchdog]`. Reason: native file events
   on Linux, macOS, and Windows, with no platform code in pycordis. The maintainer approved it in
   Critical Rule 2. The `dev` group also installs it.
 - **Spec 2 of 2**: the [Hmr Import Thread](hmr_import_thread.md) spec changes
@@ -601,7 +605,7 @@ glob case, files and directories
 
 ### Increment 3: Watchdog provider and the extra
 
-**Goal**: `pip install 'pycordis[watchdog]'` gives `WatchdogProvider` with the recursive
+**Goal**: `pip install 'pycordis2[watchdog]'` gives `WatchdogProvider` with the recursive
 strategy on every observer, which passes the `fs-node/watch.spec.ts` cases and leaves no thread
 after the last watch (on Linux it still watches excluded directories until Increment 4)
 
@@ -623,7 +627,183 @@ README; the `fs-watchdog` row
 unlocked flag is safe: it changes only from false to true, and the owner-thread step checks the
 sink and the watch again before it dispatches.
 
-**Status**: ⏳ Not started
+**Status**: ✅ Completed (checked on macOS; the Linux and Windows jobs of the feature branch run
+the same code, because `watchdog` selects the observer, not this module)
+
+**Changed**:
+
+- `src/pycordis/fs/watchdog.py` (NEW, 594 lines): `WatchdogProvider`, `WatchdogConfig`,
+  `WORKER_NAME`, `HAS_WATCHDOG`, and the `ImportError` text for a base install. One `_Dispatch`
+  handler per connection applies the compiled filter and starts one report of the watched path;
+  one `_Runner` per provider generation owns the worker thread and the `Observer`, schedules a
+  path with `recursive=True` and `follow_symlink=True`, reports `ready` once that schedule
+  returns, and stops the observer when the queue is empty and no connection is live. A provider
+  with no watch holds no runner, so it holds no thread.
+- `pyproject.toml`: the `watchdog` extra (`watchdog>=7.0.0`), and `watchdog` in the `dev` group.
+- In `WatchdogProvider.watch`, the scheduled path and the paths the handler compares are the
+  `os.path.realpath` form of the watch path. The operating system names a change by its resolved
+  path, so a watch path that goes through a symbolic link compared equal to no event, and the
+  watch reported nothing (`test_a_watch_of_a_path_through_a_linked_directory_reports`). The report
+  still names the path the watch holds, which is the path the caller passed.
+- `src/pycordis/fs/_watcher.py`: the comment on `WatchSink._closed` (the carried item above).
+- A worker whose observer fails to start gives the error to each queued watch, completes each
+  queued release, and detaches itself, so no watch waits for a worker that is gone.
+- The worker receives the provider lock and a detach function, and does not read the private
+  members of the provider. `WatchdogConfig` is a frozen dataclass, as `ProviderConfig` is.
+- `docs/architecture.md`: rows `fs-watchdog` (the two-thread shape, the report path, the filter
+  compilation, and platform failures) and `fs-watch-ready` (no scan step, one owner-thread step
+  per report); the `hmr-watch` row states the `fs` service as it now exists.
+- `conformance/ledger.toml`: 73 `fs-node` entries reviewed — 17 `ported`, 22 `adapted`, 19
+  `not-applicable` with a note, 15 file-operation symbols back to `pending`; each non-`pending`
+  entry carries its inventory `hash`.
+- `docs/user_guide.md`: "The watchdog provider" in the "Watch files" section, with an example that
+  disposes the watch it starts (the first version left a watchdog worker thread running, and
+  the `doc_examples` test asserted no output from it), and prose naming the `ready` event.
+- `docs/getting_started.md`, `README.md`: install lines for `pycordis2[watchdog]`, and the
+  feature bullet.
+
+**Tests**:
+
+- `tests/test_fs_node_watch.py` (NEW): 31 cases with module-level `slow` and a `skipif` on the
+  extra. One fixture mounts one provider for each test, ends every watch of the test, and
+  waits for the worker to exit. The negative cases drain the replay of the first stream before
+  they assert.
+  - A watch of a path through a symbolic link to a directory. The case builds its own link,
+    because `pytest` resolves `tmp_path`.
+  - A watch of a file that does not exist yet, `ready` reported once, a failure of `schedule`
+    reaching the `error` listeners, and one report for a burst of events.
+  - A watch whose observer does not start gets the error, can end, and leaves no worker thread.
+    The test fails when the start failure is not handled.
+- `tests/test_fs.py`: four listener-dispatch cases (a listener added during a dispatch; removed
+  and added again; added and removed; an `error` listener removed during the dispatch), and a
+  `caplog` check on the failing-`error`-listener case. 17 cases carry `upstream` marks with
+  `fs-node` ids here, and `tests/test_fs_node_watch.py` carries the other 11.
+- Checked here: `uv run pytest` (1892 passed), `uv run pytest tests/test_conformance.py`, and
+  `uv run ruff check .` and `uv run ruff format --check .` are clean.
+
+**Deviations**:
+
+- A report of a change of a watched file names the path of the watch, where the plan's Events
+  bullet had the `watchdog` event path, which is the parent directory for a change below a
+  watched directory. Every report names the path the watch holds, which is Decision 1: a
+  listener never sees a path it did not ask for. See row `fs-watchdog`.
+- A `FileMovedEvent` starts a report when its source reaches the watch, or when its destination
+  does, where the plan had only the destination. The macOS observer names the moved path as the
+  source, so a move of the watched path away has no event at the destination; and a rename that
+  replaces a watched file names a temporary path as the source, so only the destination reaches
+  the watch. One rule covers both: does either path reach the watch.
+- A `FileCloseEvent` starts no report, as the plan says. The first build reported `closed` as
+  well; the macOS observer gives a `modified` event for every content write too, so a report is
+  never lost. A `watchdog` synthetic event starts no report either: it is the handler's guess
+  about a rename, not a notification.
+- A `DirModifiedEvent` for the watched directory starts a report for a watch with no `filter`,
+  and starts none for a watch with one, because a `filter` names entries below the directory.
+  Upstream marks this interaction `filter = "not-applicable"`: its watch reports the changed
+  entry, so the question does not arise there. pycordis states the rule and tests it.
+- One report per connection per 50 ms window, where upstream reports each event (row
+  `fs-watch-ready`): see `test_several_reports_of_one_file_cause_one_change`. Two watches of one
+  path give one report each.
+- The plan's ledger kind `not-portable` is not one of the statuses the conformance checks
+  accept. The delivery cases the plan listed there are `adapted` or `not-applicable` with a
+  note, on the rows `fs-watchdog` and `fs-watch-ready`. The `fs-node/src/{error,index}.ts`
+  file-operation symbols, and the `IsADirectory` and `NotADirectory` codes, are `pending`: they
+  belong to the port of the file operations, which has no code and no test yet. The drafted row
+  `fs-error-codes` became unnecessary once those two entries went back to `pending`, so it is
+  not in the table, and the error text of the provider is part of `fs-watchdog`.
+- `tests/test_fs_threading.py` is unchanged, though the increment listed it. `WatchSink` already
+  states and tests the thread rule (increment 1), and this provider reports only through a sink.
+  The worker-thread lifecycle cases need the provider, so they are in
+  `tests/test_fs_node_watch.py`, which holds the worker-name check.
+- The extra is `watchdog>=7.0.0`, the release this environment resolves, not the `>=7.1.0` of
+  the plan. Increment 3 keeps one inotify file descriptor per provider, so the
+  `max_user_instances` reason belongs to increment 4: raise the bound there if a Linux run shows
+  that one emitter needs its own instance.
+- The schedule walk is absent, as planned: the recursive strategy on every observer leaves an
+  excluded directory watched, and on Linux that costs one inotify entry per directory.
+- Each report window starts one unnamed `threading.Timer` thread. It ends within the window
+  and `release` cancels it, so no thread remains after the last watch. Increment 4 rewrites the
+  worker, and it decides there whether the worker owns one timer in place of a thread for each
+  report (see Increment 4, carried items).
+- `pycordis.fs.watchdog` is a new public module, and `pycordis.fs` does not re-export from it, so
+  a base install never imports `watchdog`. Import it as
+  `from pycordis.fs.watchdog import WatchdogProvider`.
+
+**Manual validation**, run with `uv run python <file>`. The watched directory exists before the
+watch, so the first stream has nothing to replay:
+
+```python
+import pathlib, shutil, threading, time
+from pycordis import Context, ImmediateScheduler
+from pycordis.fs import FsService
+from pycordis.fs.watchdog import WORKER_NAME, WatchdogConfig, WatchdogProvider
+
+base = pathlib.Path("/tmp/pycordis-demo")
+shutil.rmtree(base, ignore_errors=True)
+(base / "notes").mkdir(parents=True)
+
+scheduler = ImmediateScheduler()
+ctx = Context(scheduler)
+ctx.use(FsService)
+provider = ctx.use(WatchdogProvider, WatchdogConfig(mount=str(base)))
+fs = ctx["fs"]
+
+
+def workers():  # the provider starts no thread before the first watch
+    return [t.name for t in threading.enumerate() if t.name == WORKER_NAME]
+
+
+def serve_for(seconds=2.0):  # run the owner-thread scheduler, so posted events dispatch
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            scheduler.serve(lambda: False, timeout=0.1)
+        except TimeoutError:
+            pass
+
+
+print("threads after load:", workers())  # []
+
+seen = []
+watch = fs.watch(base / "notes")
+watch.on("ready", lambda: print("ready"))
+watch.on("change", seen.append)
+serve_for(0.5)
+print("threads after the watch:", workers())  # ['pycordis-fs-watchdog']
+serve_for()  # "ready" prints
+
+(base / "notes" / "a.md").write_text("1")
+serve_for(5)
+print("reports:", seen)  # one or two reports of '/tmp/pycordis-demo/notes'
+
+filtered_seen = []
+filtered = fs.watch(base / "notes", filter=["*.md"])
+filtered.on("change", filtered_seen.append)
+serve_for()
+filtered_seen.clear()
+(base / "notes" / "b.txt").write_text("1")
+serve_for(2)
+print("filtered watch after a .txt write:", filtered_seen)  # []
+(base / "notes" / "a.md").write_text("2")
+serve_for(5)
+print(
+    "filtered watch after a .md write:", filtered_seen
+)  # ['/tmp/pycordis-demo/notes']
+
+end = watch.dispose()  # a Deferred
+scheduler.serve(lambda: end.done(), timeout=5)
+end2 = filtered.dispose()
+scheduler.serve(lambda: end2.done(), timeout=5)
+serve_for()
+print("threads after both watches end:", workers())  # []
+
+end3 = provider.dispose()  # the provider fiber
+scheduler.serve(lambda: end3.done(), timeout=5)
+serve_for()
+print("threads after the provider ends:", workers())  # []
+```
+
+A watch started after the provider fiber ends raises `FsError` with the code `NoProvider`,
+because no mount serves the path. Load the provider again to start a new generation of watches.
 
 ### Increment 4: Skip excluded directories
 
@@ -642,6 +822,11 @@ does not reach this code.
 
 **Docs**: the `WatchdogProvider` docstring (the two strategies, the threads); the
 `fs-watchdog` row
+
+**Carried from increment 3**: the report window of a connection starts a `threading.Timer`
+thread for each report. As the worker now handles directory events, let the worker own the
+report timers (one thread for all connections), and keep the check that no thread remains after
+the last watch. Keep this only if it makes the code smaller.
 
 **Status**: ⏳ Not started
 
@@ -725,6 +910,6 @@ These rows go to `docs/architecture.md` in the increment named in
 |---|---|---|---|---|---|
 | `fs-paths` | adaptation | Locations are URLs, resolved against `ctx.baseUrl`; mounts at schemes or URL prefixes; `NodeFs` mounts at `file:` | Locations are absolute paths; mounts at directories; a relative path raises `InvalidPath`; `WatchdogProvider` mounts at the root of the drive of the working directory | — | Python hosts and `Hmr.reconcile` use paths, and pycordis has no base URL. The routing, move, and resume cases pass |
 | `fs-files` | omission | `read`, `write`, `access`, `rename`, `remove`, `FileRef` | Not ported | — | Python has `pathlib` and `open`, and no host has asked for them |
-| `fs-watchdog` | adaptation | Node provider on chokidar and picomatch, in the package `fs-node` | `WatchdogProvider` on `watchdog`, in the optional extra `pycordis[watchdog]`; it reports modified files and files replaced through a rename; no OS watch below an excluded directory; `compile_filter` without braces or extglob | — | No required runtime dependencies. The path, filter, listener, error, and link cases pass |
+| `fs-watchdog` | adaptation | Node provider on chokidar and picomatch, in the package `fs-node` | `WatchdogProvider` on `watchdog`, in the optional extra `pycordis2[watchdog]`; it reports modified files and files replaced through a rename; no OS watch below an excluded directory; `compile_filter` without braces or extglob | — | No required runtime dependencies. The path, filter, listener, error, and link cases pass |
 | `fs-owner-thread` | improvement | A provider calls `watcher.emit` on any call stack | A provider reports through the `WatchSink` of its connection; each event runs in an owner-thread step and is dropped after the connection or the watch ends | `EFF-REVERT` | Python providers run on threads. Test: `divergence("fs-owner-thread")` in `tests/test_fs_threading.py` |
 | `hmr-watch` | adaptation | Watch through `fs`, debounce with `setTimeout` in milliseconds, one `base`, default `files` excludes `node_modules` | Watch through `fs`, debounce with the timer service in seconds, one watch for each scope directory, default `files` excludes `__pycache__` | — | Replaces the omission. The batch, retry, host-module, and on-disk cases pass |

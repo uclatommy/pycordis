@@ -14,6 +14,13 @@ With uv:
 uv add pycordis2
 ```
 
+The `pycordis.fs.watchdog` file-watch provider needs the `watchdog` package, which the
+`watchdog` extra installs:
+
+```bash
+uv add 'pycordis2[watchdog]'
+```
+
 The PyPI distribution name is `pycordis2`. The import name is `pycordis`.
 
 ## Use a Local Checkout in Another Project

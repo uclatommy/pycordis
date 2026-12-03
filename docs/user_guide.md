@@ -466,6 +466,57 @@ Provider changes move watches:
 - In a move, the old provider gets the stop call for the watch, and the new provider gets
   a `watch` call for the same path.
 
+### The watchdog provider
+
+`pycordis.fs.watchdog` gives a provider that uses the change notifications of the
+operating system. It is an extra, because it needs the `watchdog` package:
+
+```sh
+pip install 'pycordis2[watchdog]'
+```
+
+Load the provider as a component, with the directory it serves. It mounts itself at that
+directory, so a program that loads it needs no mount call of its own:
+
+```python
+import pathlib
+import tempfile
+
+from pycordis import Context, ImmediateScheduler
+from pycordis.fs import FsService
+from pycordis.fs.watchdog import WatchdogConfig, WatchdogProvider
+
+notes = pathlib.Path(tempfile.mkdtemp())  # the directory the program watches
+root = Context(ImmediateScheduler())
+root.use(FsService)
+root.use(WatchdogProvider, WatchdogConfig(mount=str(notes)))
+
+watch = root["fs"].watch(notes / "ideas.md")
+watch.on("change", lambda path: print("changed:", path))
+watch.dispose()  # end the watch; the provider thread ends when the last watch ends
+```
+
+The provider reports for a watch the path that watch holds, and no other path. A change of
+an entry below a watched directory is a change of that directory, so the report names the
+directory. A watch of a file reports that file, and a rename that replaces the file
+reports the same file. The provider follows symbolic links, which is what the platform
+watches.
+
+`filter` decides which events of a directory watch reach the watch, and the provider
+applies it to every watch of its own connection: two watches of one directory with
+different filters ask for their own paths. A compiled filter is a function of an entry
+name relative to the watched directory and the type of that entry;
+`pycordis.fs.compile_filter` builds one from glob patterns, and owns the matching rules.
+
+The provider owns one worker thread, named `pycordis-fs-watchdog`, and the `watchdog`
+emitter threads of its schedules. A provider with no watch holds no thread: the worker
+starts when a watch arrives, and ends when the last watch of the provider ends. The
+worker also does the schedule work, so a program that watches many directories does not
+read directories on the owner thread. A watch call returns before the worker schedules the
+path. `ready` dispatches once per watch, after the schedule of the watch returns, so a
+listener for `ready` knows that the platform watch covers the path; `change` dispatches with
+the path the watch holds, and never with a path that the watch does not hold.
+
 ### The thread rule
 
 A provider reports events through the `WatchSink` it received in its `watch` call. The sink
