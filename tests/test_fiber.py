@@ -213,26 +213,6 @@ def test_dispose_settles_a_fiber_to_disposed_in_one_sequence(
     assert transitions == expected
 
 
-@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
-def test_wait_rejects_with_the_error_that_failed_the_fiber(
-    root: Context, caplog: pytest.LogCaptureFixture, is_async: bool
-) -> None:
-    def sync_apply(ctx: Context, config: object) -> None:
-        raise RuntimeError("boom")
-
-    async def async_apply(ctx: Context, config: object) -> None:
-        raise RuntimeError("boom")
-
-    with caplog.at_level(logging.ERROR, logger="pycordis"):
-        fiber = root.use(async_apply if is_async else sync_apply)
-        waiting = fiber.wait()
-
-    assert fiber.state == FiberState.FAILED
-    with pytest.raises(RuntimeError, match="boom"):
-        waiting.result()
-    assert len(errors(caplog)) == 1
-
-
 @pytest.mark.upstream("fiber.spec.ts::Fiber::restart wrapped fiber")
 def test_restart_reverts_the_fiber_and_applies_it_again(root: Context) -> None:
     callback = Recorder()

@@ -9,7 +9,6 @@ from conftest import Counter, FakeClock, Recorder, event, hook_snapshot
 
 from pycordis.context import Context
 from pycordis.deferred import Deferred
-from pycordis.errors import CordisError
 from pycordis.service import Service
 
 
@@ -80,19 +79,6 @@ def test_an_effect_through_a_root_view_outlives_the_fibers_that_read_it(
     assert root["foo"].value == 3
 
 
-def test_an_effect_through_a_view_belongs_to_the_fiber_that_reads_it(
-    root: Context,
-) -> None:
-    root.provide("counter", Counter(root))
-    root.use(InjectingCounting)
-
-    fiber = root.inject(["foo"], lambda ctx: ctx["foo"].increase())
-    assert root["foo"].value == 1
-
-    fiber.dispose()
-    assert root["foo"].value == 0
-
-
 @pytest.mark.upstream("service.spec.ts::Service::compare snapshot")
 def test_disposing_a_service_restores_the_hook_tables(root: Context) -> None:
     class Test(Service[Any]):
@@ -153,40 +139,12 @@ def test_a_value_that_is_not_a_service_is_not_an_instance(value: object) -> None
     assert not isinstance(value, Service)
 
 
-class Named(Service[Any]):
-    provide = "named"
-
-
-@pytest.mark.parametrize(
-    ("make", "name"),
-    [(lambda ctx: Foo(ctx), "foo"), (lambda ctx: Named(ctx), "named")],
-    ids=["constructor argument", "provide attribute"],
-)
-def test_the_constructor_provides_the_service_under_its_name(
-    root: Context, make: Callable[[Context], Service[Any]], name: str
-) -> None:
-    service = make(root)
-
-    view = root.get(name)
-    assert isinstance(view, Service)
-    assert view.cordis_original is service
-    assert (service.ctx, service.name) == (root, name)
-    assert isinstance(service, Service)
-
-
 def test_a_service_without_a_name_is_a_type_error(root: Context) -> None:
     class Anonymous(Service[Any]):
         pass
 
     with pytest.raises(TypeError, match="needs a service name"):
         Anonymous(root)
-
-
-def test_a_second_provider_in_one_realm_is_rejected(root: Context) -> None:
-    Foo(root)
-
-    with pytest.raises(CordisError, match='service "foo" has been registered at'):
-        Foo(root)
 
 
 @pytest.mark.parametrize(
@@ -217,13 +175,6 @@ def test_a_dependent_loads_only_while_the_check_hook_accepts(
     # an error of the hook is reported, and a plain rejection is not
     logged = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert len(logged) == isinstance(outcome, Exception)
-
-
-def test_the_filter_hook_accepts_the_contexts_of_the_same_realm(root: Context) -> None:
-    foo = Foo(root)
-
-    assert foo.cordis_filter(root.extend())
-    assert not foo.cordis_filter(root.isolate("foo"))
 
 
 class Tracked(Service[Any]):

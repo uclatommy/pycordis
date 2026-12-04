@@ -84,6 +84,8 @@ each connection after the dashboard unloaded.
 - **Hot reload**: `pycordis.hmr` imports changed modules again and moves the live plugins to
   the new code, without a restart
 - **Timers**: `pycordis.timer` gives timeouts and intervals that stop when their plugin unloads
+- **File watches**: `pycordis.fs` keeps the file watches of the program in one service, and
+  `pycordis2[watchdog]` supplies a provider for the local file system
 
 The [User Guide](https://uclatommy.github.io/pycordis/user_guide/) explains fibers, effects,
 services, and schedulers.
@@ -111,6 +113,12 @@ and undeclared access, but it is not a sandbox against hostile code.
 
 ```bash
 pip install pycordis2
+```
+
+With the local file-watch provider of `pycordis.fs.watchdog`:
+
+```bash
+pip install 'pycordis2[watchdog]'
 ```
 
 > **Note**: The PyPI name is `pycordis2`. The GitHub repository and the import name are

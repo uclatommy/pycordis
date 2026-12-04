@@ -26,11 +26,17 @@ Repository = "https://github.com/uclatommy/pycordis"
 Issues = "https://github.com/uclatommy/pycordis/issues"
 Upstream = "https://github.com/cordiverse/cordis"
 
+[project.optional-dependencies]
+watchdog = [
+    "watchdog>=7.0.0",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8.3",
     "pytest-cov>=6",
     "ruff>=0.13",
+    "watchdog>=7.0.0",
 ]
 docs = [
     "zensical==0.0.46",

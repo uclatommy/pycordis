@@ -285,6 +285,8 @@ _MEMBER_MODIFIERS = frozenset(
     "accessor".split()
 )
 _TEST_CALLEES = frozenset("it test describe suite".split())
+_CONDITIONAL = frozenset(("runIf", "skipIf"))
+"""The `it` modifiers that make a case run on some hosts only."""
 
 
 _Row = str | dict[str, str]
@@ -734,8 +736,8 @@ class _Collector:
                 raise _fail(path, second.start, f"incomplete {callee.text} call")
             if callee.text == "it" and _is(tokens[start + 2], "each"):
                 self.each_case(start, end, titles, start + 3)
-            elif callee.text == "it" and _is(tokens[start + 2], "runIf"):
-                self.run_if_case(start, end, titles)
+            elif callee.text == "it" and tokens[start + 2].text in _CONDITIONAL:
+                self.conditional_case(start, end, titles)
             else:
                 raise _fail(
                     path,
@@ -752,13 +754,17 @@ class _Collector:
             lo, hi = _describe_body(self.source, start)
             self.tests(lo, hi, [*titles, title])
 
-    def run_if_case(self, start: int, end: int, titles: list[str]) -> None:
-        """Place ``it.runIf(condition)('title', …)``: a case that runs on some hosts."""
+    def conditional_case(self, start: int, end: int, titles: list[str]) -> None:
+        """Place ``it.runIf(c)('title', …)`` or ``it.skipIf(c)('title', …)``.
+
+        The case runs on some hosts only, and its ID does not depend on the condition.
+        """
         tokens = self.source.tokens
+        form = f"it.{tokens[start + 2].text}"
         condition = start + 3
         if not _is(tokens[condition], "("):
             raise _fail(
-                self.source.path, tokens[start].start, "it.runIf has no condition"
+                self.source.path, tokens[start].start, f"{form} has no condition"
             )
         call = self.source.match[condition] + 1
         if call + 2 < end and _is(tokens[call], ".") and _is(tokens[call + 1], "each"):
@@ -766,7 +772,7 @@ class _Collector:
             return
         if call >= end or not _is(tokens[call], "("):
             raise _fail(
-                self.source.path, tokens[start].start, "it.runIf has no test call"
+                self.source.path, tokens[start].start, f"{form} has no test call"
             )
         title = _title(self.source, call + 1, end)
         self.case(

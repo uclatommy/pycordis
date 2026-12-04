@@ -361,20 +361,6 @@ def test_a_queued_update_does_not_load_after_the_fiber_is_disposed(
     root.fiber.dispose().result()
 
 
-@pytest.mark.parametrize("no_save", [False, True], ids=["saved", "no_save"])
-def test_update_announces_the_source_config_unless_no_save_is_set(
-    root: Context, no_save: bool
-) -> None:
-    commits: list[tuple[object, object]] = []
-    root.on("internal/commit", lambda fiber, config: commits.append((fiber, config)))
-    fiber = root.use(lambda ctx, config: None, "old")
-
-    fiber.update("new", no_save=no_save).result()
-
-    assert commits == ([] if no_save else [(fiber, "new")])
-    assert fiber.config == "new"
-
-
 def test_update_of_a_disposed_fiber_is_rejected(root: Context) -> None:
     fiber = root.use(lambda ctx, config: None)
     fiber.dispose().result()

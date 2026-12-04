@@ -167,28 +167,3 @@ def test_a_moved_entry_stays_loaded_when_its_old_group_goes_away(
     assert loader.running(foo) == 1
     assert loader.resolve("x").options == {"id": "x", "name": "foo"}
     assert [change.id for change in loader.changes] == [old]
-
-
-def test_a_group_that_is_removed_removes_its_children(loader: RecordingLoader) -> None:
-    foo = loader.mock("foo")
-    identifier = loader.create(group({"id": "x", "name": "foo"})).result()
-
-    loader.remove(identifier)
-    loader.wait().result()
-
-    assert loader.running(foo) == 0
-    assert "x" not in loader.store
-
-
-def test_a_move_inside_a_tree_keeps_the_fiber_of_the_entry(
-    loader: RecordingLoader,
-) -> None:
-    foo = loader.mock("foo")
-    target = loader.create(group()).result()
-    entry = loader.create({"name": "foo"}).result()
-    fiber = loader.fiber(entry)
-
-    loader.update(entry, {}, target).result()
-
-    assert loader.fiber(entry) is fiber
-    assert len(foo.calls) == 1

@@ -381,6 +381,223 @@ root.fiber.dispose()
 clock.close()
 ```
 
+## Watch files
+
+Plugins that react to changed files each need a file watch. When each plugin opens its
+own watch, the same file is watched several times, and the program has no list of the
+open watches. The file service keeps the watches in one place: the host mounts one
+file-system provider at a path, and the service gives every file watch below that path to
+that provider. A plugin asks the service for a watch, and a provider reports events to
+the service. `pycordis.fs` is a public module that `import pycordis` does not import.
+
+A watch belongs to the fiber that creates it, the same way effects do: the fiber ends the
+watch when it unloads, and `watch.dispose()` ends it early. A mount is an effect too: the
+provider is mounted for as long as its fiber lives, and a change of the mounts moves every
+watch to the provider that now serves its path.
+
+```python
+import os
+from collections.abc import Callable
+
+from pycordis import Context, ImmediateScheduler
+from pycordis.fs import FsService, WatchOptions, WatchSink
+
+# A path is absolute only with its drive on Windows, so this builds the absolute form.
+NOTES = os.path.abspath("/notes")
+
+
+class ManualProvider:
+    """A provider that reports what the code below tells it to."""
+
+    def __init__(self) -> None:
+        self.sinks: list[WatchSink] = []
+
+    def watch(
+        self, sink: WatchSink, path: str, options: WatchOptions
+    ) -> Callable[[], None]:
+        self.sinks.append(sink)
+
+        def stop() -> None:
+            self.sinks.remove(sink)
+
+        return stop
+
+
+provider = ManualProvider()
+root = Context(ImmediateScheduler())
+root.use(FsService)
+root["fs"].mount(NOTES, provider)
+
+
+def notes_plugin(ctx: Context, config: object) -> None:
+    watch = ctx["fs"].watch(os.path.join(NOTES, "ideas.md"))
+    watch.on("ready", lambda: print("notes scan finished"))
+    watch.on("change", lambda path: print("changed:", path))
+
+
+notes_plugin.inject = ["fs"]
+root.use(notes_plugin)
+
+provider.sinks[0].ready()
+provider.sinks[0].change(os.path.join(NOTES, "ideas.md"))
+root.fiber.dispose()
+```
+
+A watch resolves its path (an absolute `str` or `os.PathLike`; a relative path raises
+`FsError` with the code `InvalidPath`), routes it to the mount with the longest containing
+prefix, and starts the provider watch. It gives a `Watcher`:
+
+- `watch.on("change", listener)` — after each modification, replacement, or deletion of a
+  watched file. The listener takes the path.
+- `watch.on("ready", listener)` — once, after the provider finished its initial scan. A
+  `ready` listener that joins later runs in a later scheduler step.
+- `watch.on("error", listener)` — on a failed listen, or on the error of a `change` or
+  `ready` listener. The listener takes the error. Without an `error` listener, the error
+  goes to the fiber's logger as a warning.
+
+Each `on` returns a function that removes the listener. A listener can return `None`, a
+coroutine, or a `Deferred`: the service runs a coroutine as a task of the watch's fiber,
+and sends a failed task or a rejected `Deferred` to the `error` listeners.
+
+Provider changes move watches:
+
+- A mount below another mount takes the watches of its range: mounting `/notes/work` moves
+  the watch of `/notes/work/todo.md` there, and ending the deeper watch moves it back.
+- A watch that loses its provider waits. The service logs it at `DEBUG`. When a provider
+  is mounted again for the path, the watch resumes without a second `ready`.
+- An error of a new connection goes to the `error` listeners of the watches that the move
+  touches.
+- In a move, the old provider gets the stop call for the watch, and the new provider gets
+  a `watch` call for the same path.
+
+### The watchdog provider
+
+`pycordis.fs.watchdog` gives a provider that uses the change notifications of the
+operating system. It is an extra, because it needs the `watchdog` package:
+
+```sh
+pip install 'pycordis2[watchdog]'
+```
+
+Load the provider as a component, with the directory it serves. It mounts itself at that
+directory, so a program that loads it needs no mount call of its own:
+
+```python
+import pathlib
+import tempfile
+
+from pycordis import Context, ImmediateScheduler
+from pycordis.fs import FsService
+from pycordis.fs.watchdog import WatchdogConfig, WatchdogProvider
+
+notes = pathlib.Path(tempfile.mkdtemp())  # the directory the program watches
+root = Context(ImmediateScheduler())
+root.use(FsService)
+root.use(WatchdogProvider, WatchdogConfig(mount=str(notes)))
+
+watch = root["fs"].watch(notes / "ideas.md")
+watch.on("change", lambda path: print("changed:", path))
+watch.dispose()  # end the watch; the provider thread ends when the last watch ends
+```
+
+The provider reports the path of the file that changed. A watch of a directory reports the
+path of the changed file below it, written with the watch path as its prefix. A watch of a
+file reports that file, and a rename that replaces the file reports the same file. A
+change of a directory is not a change of a file, so a new, moved, or deleted directory
+reports nothing; the files below a new directory report on their first write. A rename
+gives one report for each side that the watch holds: the file that went away and the file
+that took its place. A watch path that goes through a symbolic link reports paths through
+the same link. On an observer that needs one operating-system watch for each directory
+(inotify, kqueue, polling), a symbolic link to a directory is followed, and a change of a
+file inside its target reports the path through the link. An observer that watches a whole
+tree (macOS and Windows) reports what the operating system reports for that tree, and the
+operating system does not report a change inside a link target that stands outside it.
+
+`filter` decides which events of a directory watch reach the watch, and the provider
+applies it to every watch of its own connection: two watches of one directory with
+different filters ask for their own paths. A compiled filter is a function of an entry
+name relative to the watched directory and the type of that entry;
+`pycordis.fs.compile_filter` builds one from glob patterns, and owns the matching rules.
+
+The provider owns one worker thread, named `pycordis-fs-watchdog`, and the `watchdog`
+emitter threads of its schedules. A provider with no watch holds no thread: the worker
+starts when a watch arrives, and ends when the last watch of the provider ends. The
+worker also does the schedule work, so a program that watches many directories does not
+read directories on the owner thread. A watch call returns before the worker schedules the
+path. `ready` dispatches once per watch, after the schedule of the watch returns, so a
+listener for `ready` knows that the platform watch covers the path; `change` dispatches with
+the path of a changed file that the watch holds, and never with a path that the watch does
+not hold.
+
+### The thread rule
+
+A provider reports events through the `WatchSink` it received in its `watch` call. The sink
+accepts the calls (`change(path)`, `ready()`, `error(error)`) from any thread, so a provider
+can report from a worker thread. A listener never runs on the provider thread: each event
+runs in one scheduler step on the owner thread of the context. With a `FramePumpScheduler`,
+a listener for an event that a provider thread reported runs in the next `pump()` call.
+
+Ending a connection closes the sink before the provider's stop function runs: an event that
+the provider reports after that point is dropped, and an event that is still queued is
+dropped too, because a change after the revert of a watch effect must not reach a listener.
+The stop function may return a `Deferred`; the end waits for the `Deferred`, so a provider
+can finish a worker thread before the end completes.
+
+### Batching changes
+
+A program that reacts to changes often wants one action for a burst of changes, not one
+action per event. Batching belongs to the consumer, and the timer service gives it:
+
+```python
+from pycordis.timer import CLOCK, ManualClock, TimerService
+
+clock = ManualClock()
+root = Context(ImmediateScheduler())
+root.provide(CLOCK, clock)
+root.use(TimerService)
+root.use(FsService)
+provider = ManualProvider()
+root["fs"].mount(NOTES, provider)
+
+
+def todo_plugin(ctx: Context, config: object) -> None:
+    paths: set[str] = set()
+
+    def flush() -> None:
+        print("changes:", ", ".join(sorted(paths)))
+        paths.clear()
+
+    send = ctx["debounce"](flush, 0.2)
+    watch = ctx["fs"].watch(NOTES)
+
+    def on_change(path: str) -> None:
+        paths.add(path)
+        send()
+
+    watch.on("change", on_change)
+
+
+todo_plugin.inject = ["fs", "timer"]
+root.use(todo_plugin)
+
+provider.sinks[0].change(os.path.join(NOTES, "a.md"))
+provider.sinks[0].change(os.path.join(NOTES, "b.md"))
+clock.advance(0.2)
+root.fiber.dispose()
+```
+
+A provider component can mount itself: subclass `pycordis.fs.BaseProvider` (it injects
+`fs`) and implement `watch(sink, path, options)`. `ProviderConfig` gives the config with the
+`mount` field. The provider mounts after the constructor of the whole class has returned,
+so a subclass constructor sets its state after `super().__init__()` and `watch` finds that
+state. A subclass that defines `cordis_init` calls `super().cordis_init()`; the mount is the
+last step of its own load.
+
+`watch` returns a function that ends the watch. A provider that has nothing to release
+returns a function that does nothing: `None` is not valid, and the call of `FsService.watch`
+raises `TypeError`. The function can return a `Deferred` that completes when the provider has
+released the watch.
+
 ## Reload modules
 
 A development tool or an interactive host can load new code into a running system. The `Hmr`
@@ -389,9 +606,17 @@ the live fibers of their components to the new code. A fiber keeps its identity,
 and its place in the fiber tree. `pycordis.hmr` is a public module that `import pycordis` does
 not import. A production host can restart instead.
 
-The host watches its own files and calls `reconcile` with the changed paths. `reconcile` takes a
-function that returns the paths (absolute paths of files or directories), and it returns a
-`Deferred` of a `ReloadResult`.
+`Hmr` can also watch the files itself. `HmrConfig.watch` takes a `WatchConfig`. With
+`WatchConfig(enabled=True)`, the service asks the service for `fs` for one watch per scope entry
+of `HmrConfig.scope`, with `files` as the filter of each watch and `debounce` in seconds, and
+reloads the changes that one debounce window collected in one transaction. The watch needs a
+provider for `fs` and one for `timer`, which serves the debounce. When one of these providers
+changes, the watch starts again and keeps the changes that it has not reloaded yet. If
+`files` is empty, no watch starts, and with `enabled=True` the service logs a warning.
+
+Without `watch`, the host watches its own files and calls `reconcile` with the changed paths.
+`reconcile` takes a function that returns the paths (absolute paths of files or directories), and
+it returns a `Deferred` of a `ReloadResult`.
 
 ```python
 import sys
@@ -434,7 +659,15 @@ A reload follows these rules:
   or not at all.
 - **One transaction at a time**: a second call waits for the running one. A call from inside the
   running transaction rejects with `CordisError`.
-- **Blocking**: an import runs on the owner thread and blocks it until the import ends.
+- **Blocking**: an import runs on the owner thread and blocks it until the import ends, unless
+  `run_imports` runs it on another thread (see
+  [Import on another thread](#import-on-another-thread)).
+- **Rollback**: an error that ends the transaction, and an abort, remove only the modules that
+  the transaction created from a spec that the import system found on the thread that ran the
+  imports. These modules stay loaded: a module that another thread imported, also when the
+  imports looked the name up first; a module that module code put into `sys.modules` by hand; a
+  module that existed before the imports and that module code reloaded; and a module that the
+  host `graph` function imported.
 
 The `ReloadResult` has three lists:
 
@@ -465,6 +698,107 @@ These limits apply to every host:
   A component that calls `reconcile` reads `hmr` this way, so it, or an ancestor, must inject
   `hmr`. If a moved fiber waits for a call through another reference, the transaction does not
   end.
+
+### Import on another thread
+
+A host with a frame loop can keep it running while the modules import. `Hmr` takes the keyword
+`run_imports`, an `ImportRunner`: a function that gets the import job and runs it. The job
+imports the new modules and touches only `sys.modules` and the import system. The registry
+check, the partition into units, the restore of the old modules, and `RegistryService.replace`
+stay on the owner thread, in steps of the scheduler, so the registry is well formed after every
+step, also while an import runs. The default runner runs the job at once on the owner thread.
+
+A runner returns `None` when it ran the job before it returned. Otherwise it returns a
+`Deferred` that completes after the job has returned or raised, or when the job will never start.
+The rollback depends on this rule: it must not run while the job imports.
+`Deferred.from_future` gives the `Deferred` of a thread pool:
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+from pycordis import Context, Deferred, FramePumpScheduler
+from pycordis.hmr import Hmr, HmrConfig
+
+pool = ThreadPoolExecutor(max_workers=1)
+
+
+class ThreadedHmr(Hmr):
+    def __init__(self, ctx: Context, config: HmrConfig | None = None) -> None:
+        super().__init__(
+            ctx, config, run_imports=lambda job: Deferred.from_future(pool.submit(job))
+        )
+```
+
+A host that passes the keyword from the `__init__` of a subclass uses the subclass in `ctx.use`.
+The host calls `pump` once for each frame, and the transaction continues on the owner thread in
+the first `pump` call after the job ended. While the job runs, a call of `reconcile` from another
+step waits for the running transaction.
+
+The place of `Hmr` in the process belongs to one instance, because only that instance changes
+`sys.modules`. A dispose of `Hmr` starts its release: from then on `reconcile` rejects with
+`CordisError("Context has been disposed")`, also on a reference that the host kept, and a queued
+transaction rejects when it starts. A transaction whose job runs at that time does not commit. It
+puts the old modules back, its fibers keep the old code, and it rejects with the same error. The
+dispose waits only for this rollback, and not for `changes`, for queued transactions, or for the
+moved fibers. So another `Hmr` cannot start, and change `sys.modules`, while a job imports, and a
+dispose with the default runner ends at once.
+
+These risks apply to a runner that uses another thread:
+
+- While the job runs, the accepted modules are not in `sys.modules`. Code that the owner thread
+  runs in that time must not import a module of the scope: it gets the new module, and it waits
+  for the import lock if the job imports the same module.
+- Module code that needs the main thread, such as GUI setup or `signal.signal`, fails on a
+  worker thread. The unit aborts, and its old modules come back. Module code that calls a method
+  of a context, a fiber, or a service fails with `WRONG_THREAD` in the same way.
+- A CPU-bound import slows the frames, because of the global interpreter lock, but it does not
+  stop them.
+- The host must not run another reloader that changes `sys.modules` while the job runs.
+
+### Reload modules with your own loader
+
+A host that imports and evicts modules itself uses the graph helpers and leaves the reload to
+Python. `EdgeCache` keeps the imports that each loaded module had when the cache first read it.
+`accepted_modules` gives the changed modules and the modules that import them, which are the
+modules to evict and import again. `closure` gives the modules that a module reaches along its
+imports, for a host that needs the reach of one component.
+
+Call `snapshot` after the host loads its modules and before a file of them changes. The cache
+reads each module object one time, so the first read of a file that changed already gives the
+imports of the new source.
+
+```python
+import importlib
+import sys
+import tempfile
+from pathlib import Path
+
+from pycordis.hmr import EdgeCache, accepted_modules, source_graph
+
+plugins = Path(tempfile.mkdtemp())
+sys.path.insert(0, str(plugins))
+(plugins / "demo_core.py").write_text('value = "one"\n')
+(plugins / "demo_app.py").write_text("import demo_core\n\nprint(demo_core.value)\n")
+
+importlib.invalidate_caches()
+importlib.import_module("demo_app")  # prints one
+
+edges = EdgeCache(source_graph([str(plugins)]))
+edges.snapshot()  # record the imports of the loaded modules
+
+(plugins / "demo_core.py").write_text('value = "second"\n')
+changed = accepted_modules(["demo_core"], edges.snapshot())
+print(sorted(changed))  # ['demo_app', 'demo_core']
+
+for name in sorted(changed):
+    sys.modules.pop(name)
+importlib.invalidate_caches()
+importlib.import_module("demo_app")  # prints second
+```
+
+The helpers do not touch a context or a scheduler. `closure` and `accepted_modules` are pure
+functions, so any thread can call them. One `EdgeCache` instance has mutable state, so one
+thread at a time uses it.
 
 ## Where to Go Next
 

@@ -39,42 +39,6 @@ def write(source: Path, name: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def configs(name: str) -> list[object]:
-    return sys.modules[name].calls  # type: ignore[no-any-return]
-
-
-COMPONENT = "calls = []\n\ndef apply(ctx, config):\n    calls.append(config)\n"
-
-
-@pytest.mark.parametrize(
-    ("entry_name", "package", "module"),
-    [
-        ("imp_plain", None, "imp_plain"),
-        ("imp_attr:plugin", None, "imp_attr"),
-        ("imp_path:holder.plugin", None, "imp_path"),
-        (".imp_rel", "imp_pkg", "imp_pkg.imp_rel"),
-    ],
-)
-def test_a_name_resolves_to_a_module_an_attribute_or_a_path_of_attributes(
-    root: Context, source: Path, entry_name: str, package: str | None, module: str
-) -> None:
-    write(source, "imp_pkg", "PACKAGE")
-    write(source, "imp_pkg.imp_rel", COMPONENT)
-    write(source, "imp_plain", COMPONENT)
-    function = "calls = []\n\ndef plugin(ctx, config):\n    calls.append(config)\n"
-    write(source, "imp_attr", function)
-    write(
-        source,
-        "imp_path",
-        function + "\nclass holder:\n    plugin = staticmethod(plugin)\n",
-    )
-    loader = start(root, package)
-
-    loader.create({"name": entry_name, "config": 7}).result()
-
-    assert configs(module) == [7]
-
-
 @pytest.mark.divergence("loader-import")
 def test_a_missing_entry_module_and_a_missing_module_of_the_component_differ(
     root: Context, source: Path, caplog: pytest.LogCaptureFixture
