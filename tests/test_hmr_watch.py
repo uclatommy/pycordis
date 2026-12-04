@@ -12,6 +12,7 @@ import contextlib
 import importlib
 import logging
 import os
+import sys
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -19,7 +20,7 @@ from typing import Any
 
 import pytest
 from fs_fakes import FakeFs
-from hmr_fixtures import PluginDir
+from hmr_fixtures import PluginDir, hmr_class
 from test_fs_node_watch import WAIT_SECONDS
 
 from pycordis import Context, Fiber, ImmediateScheduler
@@ -27,7 +28,7 @@ from pycordis.deferred import Deferred
 from pycordis.errors import CordisError
 from pycordis.fs import FsService
 from pycordis.fs.watchdog import WatchdogConfig, WatchdogProvider
-from pycordis.hmr import Hmr, HmrConfig, ReloadResult, WatchConfig
+from pycordis.hmr import Hmr, HmrConfig, ImportRunner, ReloadResult, WatchConfig
 from pycordis.timer import CLOCK, ManualClock, TimerService
 
 DEBOUNCE = 0.05
@@ -180,6 +181,7 @@ def start_watch(
     timer: bool = True,
     fs: type | None = FakeFs,
     prepare: Callable[[Context], None] | None = None,
+    run_imports: ImportRunner | None = None,
 ) -> Watched:
     """Return a new root context that runs `Hmr` with the watch on unless `enabled`.
 
@@ -188,8 +190,8 @@ def start_watch(
     `reconcile` call that the watch makes records its paths in `batches` and then runs
     as usual. `timer` leaves out the `timer` service. `fs` gives the class that provides
     the `fs` service, and `None` leaves the service out for a test that gives it with
-    `prepare`, which finishes the context before `Hmr` loads. The caller ends the
-    context with `root.fiber.dispose()`.
+    `prepare`, which finishes the context before `Hmr` loads. `run_imports` gives
+    `Hmr` its import runner. The caller ends the context with `root.fiber.dispose()`.
     """
     clock = ManualClock()
     root = Context(ImmediateScheduler())
@@ -210,7 +212,7 @@ def start_watch(
             debounce=debounce,
         ),
     )
-    fiber = root.use(Hmr, config)
+    fiber = root.use(hmr_class(run_imports), config)
     hmr = root["hmr"]
     watched = Watched(
         root=root,
@@ -447,6 +449,77 @@ def test_the_batch_outlives_a_change_of_the_fs_or_timer_provider(
 
     assert watched.batches == [first, first]
     assert root.bail("hmr-watch/retry") == "v2"
+    root.fiber.dispose()
+
+
+def test_windows_that_end_during_a_transaction_reload_together_after_it(
+    plugins: PluginDir,
+) -> None:
+    """Each flush waits for the flush before it. Two windows that end while a
+    transaction runs leave their changes to the first flush after it, and the flush
+    of the second window finds no change of its own and starts no transaction."""
+    held: list[tuple[Callable[[], None], Deferred[None]]] = []
+
+    def hold(job: Callable[[], None]) -> Deferred[None]:
+        done = Deferred[None]()
+        held.append((job, done))
+        return done
+
+    files = [
+        plugins.write(f"held_{key}.py", component_source("v1", key=f"held-{key}"))
+        for key in "abc"
+    ]
+    watched = start_watch(plugins, run_imports=hold)
+    root = watched.root
+    for key in "abc":
+        root.use(importlib.import_module(f"held_{key}").apply)
+    assert watched.fs is not None
+    for file in files:
+        watched.fs.change(file)
+        watched.clock.advance(DEBOUNCE)
+    assert watched.batches == [[str(files[0])]]
+
+    while held:
+        job, done = held.pop()
+        job()
+        done.resolve(None)
+
+    assert watched.batches == [[str(files[0])], sorted(str(f) for f in files[1:])]
+    root.fiber.dispose()
+
+
+def test_a_module_that_leaves_sys_modules_before_the_retry_is_not_retried(
+    plugins: PluginDir,
+) -> None:
+    """A path stays for a later batch only while a module of the aborted unit that
+    has the path is loaded. A module that another party removes from `sys.modules`
+    when the transaction ends takes its path out of the retry."""
+    dep = plugins.write("leave_dep.py", dep_source("v1"))
+    module = plugins.write(
+        "leave_mod.py", dependent_source().replace("retry_dep", "leave_dep")
+    )
+    other = plugins.write("leave_other.py", dep_source("v1"))
+    watched = start_watch(plugins)
+    root = watched.root
+    root.use(importlib.import_module("leave_mod").apply)
+    record = watched.hmr.reconcile
+
+    def drop_after(changes: Callable[[], Iterable[str]]) -> Deferred[ReloadResult]:
+        done = record(changes)
+        done.add_done_callback(lambda _: sys.modules.pop("leave_dep", None))
+        return done
+
+    watched.hmr.reconcile = drop_after  # type: ignore[method-assign]
+    plugins.write("leave_dep.py", dep_source("v2"))
+    plugins.write("leave_mod.py", broken_source().replace("retry_dep", "leave_dep"))
+    assert watched.fs is not None
+    for path in (dep, module):
+        watched.fs.change(path)
+    watched.clock.advance(DEBOUNCE)
+    watched.fs.change(other)
+    watched.clock.advance(DEBOUNCE)
+
+    assert watched.batches[1] == sorted([str(module), str(other)])
     root.fiber.dispose()
 
 

@@ -1,5 +1,6 @@
 """`Hmr.reconcile`: reload the changed modules and move component fibers."""
 
+import importlib
 import importlib.machinery
 import importlib.util
 import sys
@@ -114,6 +115,35 @@ def test_a_changed_module_moves_the_fiber_of_its_component_to_the_new_code(
     assert (result.aborted, result.skipped) == ([], [])
     assert (fiber.state, stats.get("disposed")) == (FiberState.ACTIVE, True)
     assert env.answer("direct") == "v2"
+
+
+def test_a_component_whose_last_fiber_ends_during_the_imports_moves_no_fiber(
+    root: Context, plugins: PluginDir, request: pytest.FixtureRequest
+) -> None:
+    """A component whose last fiber ends while the import job runs has no fiber to
+    move when the transaction commits, and the transaction resolves."""
+    held: list[tuple[Callable[[], None], Deferred[None]]] = []
+
+    def hold(job: Callable[[], None]) -> Deferred[None]:
+        done = Deferred[None]()
+        held.append((job, done))
+        return done
+
+    config = HmrConfig(scope=(str(plugins.path),))
+    request.addfinalizer(root.use(hmr_class(hold), config).dispose)
+    hmr: Hmr = root.get("hmr")
+    plugins.write("ends_early.py", component("ends", "v1"))
+    fiber = root.use(__import__("ends_early").apply)
+    path = plugins.write("ends_early.py", component("ends", "v2"))
+
+    pending = hmr.reconcile(lambda: [path])
+    fiber.dispose()
+    job, done = held.pop()
+    job()
+    done.resolve(None)
+
+    assert settle(root.scheduler, pending) == ReloadResult()
+    assert fiber.state is FiberState.DISPOSED
 
 
 @pytest.mark.upstream("hmr/reconcile.spec.ts::Hmr.reconcile::replaces a service")
@@ -597,6 +627,9 @@ FRESH_QUIRKS = {
         "junk = object()\nsys.meta_path.insert(1, junk)\n",
         "sys.meta_path.remove(junk)\n",
     ),
+    # the job creates a submodule of a loaded package, and the rollback also removes
+    # the attribute that the import put on the package
+    "package-submodule": ("import rb_pkg.fresh\n", ""),
 }
 """The lines of module code before and after `import rb_fresh`."""
 
@@ -622,6 +655,9 @@ def test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were(
     )
     module = __import__("rb_entry")
     plugins.write("rb_fresh.py", "value = 1\n")
+    plugins.write("rb_pkg/__init__.py")
+    plugins.write("rb_pkg/fresh.py", "value = 1\n")
+    package = importlib.import_module("rb_pkg")
     helper = sys.modules["rb_helper"]
     fiber = root.use(module.apply)
     old = set(sys.modules.values())
@@ -655,6 +691,7 @@ def test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were(
 
     assert sys.modules == before
     assert "rb_fresh" not in sys.modules
+    assert "fresh" not in vars(package)
     assert sys.meta_path == finders
     assert sys.modules["rb_entry"] is module
     assert sys.modules["rb_helper"] is helper
