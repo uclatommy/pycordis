@@ -152,9 +152,10 @@ class HmrConfig:
     """The config of `Hmr`.
 
     Attributes:
-        scope: The directories whose modules can reload. An empty tuple means the
-            working directory at the start of the service. A watch covers these
-            same directories (see `WatchConfig`).
+        scope: The directories whose modules can reload. A relative entry is relative
+            to the working directory at the start of the service. An empty tuple
+            means that working directory. A watch covers these same directories
+            (see `WatchConfig`).
         host_modules: The names of modules that never reload, in addition to the
             modules that the `__main__` module imports.
         watch: The `WatchConfig` of the optional file watch. By default the service
@@ -393,7 +394,9 @@ class Hmr(Service):
         super().__init__(ctx)
         self.config = config or HmrConfig()
         self.host_modules: frozenset[str] = self.config.host_modules
-        self._scope = self.config.scope or (os.getcwd(),)
+        self._scope = tuple(os.path.abspath(entry) for entry in self.config.scope) or (
+            os.getcwd(),
+        )
         self._edges = EdgeCache(graph or source_graph(self._scope))
         self._tail: Deferred[None] | None = None
         self._running: _Running | None = None

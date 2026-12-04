@@ -361,6 +361,21 @@ def test_the_watch_covers_the_scope_directories_with_the_configured_filter(
     watched.root.fiber.dispose()
 
 
+@pytest.mark.parametrize(
+    "entry", ["plugins", "./plugins", "plugins/../plugins"], ids=str
+)
+def test_a_relative_scope_entry_is_relative_to_the_working_directory_at_the_start(
+    plugins: PluginDir, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    """A relative scope entry becomes a normalized absolute path at the start of the
+    service, so a later change of the working directory does not move the watch."""
+    monkeypatch.chdir(plugins.path.parent)
+    watched = start_watch(plugins, scope=(entry,))
+    monkeypatch.chdir(plugins.path.parent.parent)
+    assert watch_paths(watched) == [(str(plugins.path), WatchConfig().files)]
+    watched.root.fiber.dispose()
+
+
 def test_the_watch_loads_when_both_services_exist(plugins: PluginDir) -> None:
     """A service that is missing holds the watch. The watch starts once the `fs`
     service and the `timer` service both have a provider."""
