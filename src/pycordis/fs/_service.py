@@ -105,13 +105,15 @@ class _Mount:
     """One provider mounted at one prefix.
 
     Attributes:
-        prefix: The normalized prefix.
-        with_sep: The prefix with a trailing separator, so that a path below
-            it starts with this string.
+        prefix: The normalized prefix, in the case the caller gave.
+        key: The case-folded form of the prefix that routing compares.
+        with_sep: `key` with a trailing separator, so that the key of a path
+            below the prefix starts with this string.
         provider: The provider that serves the prefix.
     """
 
     prefix: str
+    key: str
     with_sep: str
     provider: FsProvider
 
@@ -217,13 +219,14 @@ class FsService(Service):
                 absolute path.
             CordisError: If a provider is already mounted at the prefix.
         """
-        key = self.resolve(prefix)
+        resolved = self.resolve(prefix)
+        key = os.path.normcase(resolved)
 
         def setup() -> Callable[[], Deferred[None] | None]:
             if key in self._mounts:
-                raise CordisError(f"a provider is already mounted at {key}")
+                raise CordisError(f"a provider is already mounted at {resolved}")
             with_sep = key if key.endswith(os.sep) else key + os.sep
-            self._mounts[key] = _Mount(key, with_sep, provider)
+            self._mounts[key] = _Mount(resolved, key, with_sep, provider)
             self._reroute()
 
             def inverse() -> Deferred[None] | None:
@@ -236,12 +239,15 @@ class FsService(Service):
 
     @owner_thread("ctx.scheduler")
     def resolve(self, path: str | os.PathLike[str]) -> str:
-        """Return the normalized absolute path that keys the routing.
+        """Return the normalized absolute form of a path.
 
-        The result collapses `.` and `..` segments and redundant separators,
-        drops a trailing separator, and folds case on a file system whose
-        paths do not depend on case. `watch()` resolves its path before it
-        routes, and the `change` event gives paths in this form.
+        The result collapses `.` and `..` segments and redundant separators
+        and drops a trailing separator. It keeps the case of the input, so a
+        path that a program or a module gives reads the same after the call.
+        Routing compares paths with their case folded on a file system whose
+        paths do not depend on case, so two paths that differ only in case go
+        to the same provider. `watch()` resolves its path before it routes,
+        and the `change` event gives paths in this form.
 
         Args:
             path: The path to resolve.
@@ -258,7 +264,7 @@ class FsService(Service):
             raise FsError(
                 "InvalidPath", text, f"cannot resolve the relative path {text!r}"
             )
-        return os.path.normcase(os.path.normpath(text))
+        return os.path.normpath(text)
 
     @owner_thread("ctx.scheduler")
     def watch(
@@ -305,11 +311,12 @@ class FsService(Service):
 
     def _match(self, path: str) -> _Mount | None:
         """Return the mount of the longest prefix that contains the path."""
+        key = os.path.normcase(path)
         result: _Mount | None = None
         for mount in self._mounts.values():
-            if path != mount.prefix and not path.startswith(mount.with_sep):
+            if key != mount.key and not key.startswith(mount.with_sep):
                 continue
-            if result is None or len(mount.prefix) > len(result.prefix):
+            if result is None or len(mount.key) > len(result.key):
                 result = mount
         return result
 

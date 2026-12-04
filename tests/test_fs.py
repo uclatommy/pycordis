@@ -292,6 +292,23 @@ def test_resolve_normalizes_an_absolute_path_without_any_base(fs: FsService) -> 
     assert fs.resolve(ROOT) == ROOT
 
 
+@pytest.mark.divergence("fs-paths")
+def test_a_case_insensitive_file_system_routes_by_folded_case_and_keeps_the_given_case(
+    fs: FsService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Folded case is a comparison key only: a path reads the same as it was given."""
+    monkeypatch.setattr(os.path, "normcase", str.lower)
+    provider = FakeProvider()
+    fs.mount(os.path.join(ROOT, "Data"), provider)
+
+    watcher = fs.watch(os.path.join(ROOT, "DATA", "Sub", "..", "A.txt"))
+
+    assert watcher.path == os.path.join(ROOT, "DATA", "A.txt")
+    assert [call.path for call in provider.calls] == [watcher.path]
+    with pytest.raises(CordisError, match="a provider is already mounted at"):
+        fs.mount(os.path.join(ROOT, "dATA"), FakeProvider())
+
+
 @pytest.mark.upstream("fs/index.spec.ts::Fs::resolve::watches the resolved location")
 def test_watch_resolves_the_location_it_routes(fs: FsService) -> None:
     provider = FakeProvider()
