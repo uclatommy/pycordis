@@ -661,9 +661,11 @@ A reload follows these rules:
   `run_imports` runs it on another thread (see
   [Import on another thread](#import-on-another-thread)).
 - **Rollback**: an error that ends the transaction, and an abort, remove only the modules that
-  the import system found for the imports of the transaction, on the thread that ran them. A
-  module that another thread imported, a module that module code put into `sys.modules` by hand,
-  and a module that the host `graph` function imported stay loaded.
+  the transaction created from a spec that the import system found on the thread that ran the
+  imports. These modules stay loaded: a module that another thread imported, also when the
+  imports looked the name up first; a module that module code put into `sys.modules` by hand; a
+  module that existed before the imports and that module code reloaded; and a module that the
+  host `graph` function imported.
 
 The `ReloadResult` has three lists:
 

@@ -515,13 +515,16 @@ class Hmr(Service):
         for the first time, and rejects with that error. An `Exception` from the import
         of a component is not such an error: it aborts that component only.
 
-        The modules that the transaction loaded are the modules that the import system
-        found for its imports, on the thread that runs them. Only these modules are
-        removed by a rollback, or by an abort when they ran against a module that comes
-        back. These modules stay loaded: a module that another thread imports while the
-        transaction imports, a module that module code puts into `sys.modules` itself or
-        that a finder which module code puts first in `sys.meta_path` finds, and a
-        module that the host `graph` function imports.
+        The modules that the transaction loaded are the modules that it created from a
+        spec that the import system found for its imports, on the thread that runs
+        them. Only these modules are removed by a rollback, or by an abort when they ran
+        against a module that comes back. These modules stay loaded: a module that
+        another thread imports while the transaction imports, also when an import of the
+        transaction looked the name up first; a module that module code puts into
+        `sys.modules` itself, unless its `__spec__` is a spec that the import system
+        found for the transaction; a module that existed before the imports and that
+        module code reloads; a module that a finder which module code puts first in
+        `sys.meta_path` finds; and a module that the host `graph` function imports.
 
         The import stage runs through the `run_imports` runner of the service. With the
         default runner, an import runs on the owner thread and blocks it until the
@@ -693,7 +696,7 @@ class Hmr(Service):
                         backup.evict([name])
                 backup.restore(restored)
         except BaseException:
-            backup.rollback({n for n in recorder.names if n not in accepted})
+            backup.rollback([n for n in recorder.loaded() if n not in accepted])
             raise
 
         with running.synchronous():
@@ -818,12 +821,12 @@ def _import_stale(
     The job touches only `importlib`, `sys.modules`, and the items. An `Exception`
     from the import of a component is the `error` of its item, and the job goes on
     with the next item; any other error ends the job. Each item's `loaded` gets the
-    modules that its import looked up through `recorder`, that `sys.modules` holds,
-    and that are not `accepted`.
+    modules that `recorder` reports as loaded by its import, except the `accepted`
+    modules.
     """
     with recorder.recording():
         for item in stale:
-            start = len(recorder.names)
+            start = len(recorder)
             try:
                 for name in item.entries[1:]:
                     importlib.import_module(name)
@@ -832,9 +835,7 @@ def _import_stale(
             except Exception as error:
                 item.error = error
             item.loaded = [
-                name
-                for name in dict.fromkeys(recorder.names[start:])
-                if name in sys.modules and name not in accepted
+                name for name in recorder.loaded(start) if name not in accepted
             ]
 
 

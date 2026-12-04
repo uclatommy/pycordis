@@ -142,9 +142,10 @@ def test_owner_steps_run_while_the_import_waits_on_another_thread(
     check_well_formed(root, 3)
 
 
+@pytest.mark.parametrize("looked_up", [False, True], ids=["plain", "lookup-first"])
 @pytest.mark.parametrize("end", ["abort", "rollback"])
 def test_a_module_that_the_owner_thread_imports_during_the_job_stays_loaded(
-    host: Host, plugins: PluginDir, end: str
+    host: Host, plugins: PluginDir, end: str, looked_up: bool
 ) -> None:
     plugins.write("bystander.py", "value = 1\n")
     plugins.write("fresh.py", "value = 1\n")
@@ -153,7 +154,11 @@ def test_a_module_that_the_owner_thread_imports_during_the_job_stays_loaded(
     before = dict(sys.modules)
     # an abort ends the unit; a runner that rejects after its job ends the transaction
     tail = "raise RuntimeError('entry failed')" if end == "abort" else "import fresh"
-    path = host.change("entry", "v2", f"{GATE}    {tail}\n")
+    # the job can look the name up before the owner thread imports it
+    lookup = "    import importlib.util\n    importlib.util.find_spec('bystander')\n"
+    path = host.change(
+        "entry", "v2", f"{lookup if looked_up else ''}{GATE}    {tail}\n"
+    )
     host.runner.error = None if end == "abort" else RuntimeError("runner failed")
 
     pending = host.start(path)

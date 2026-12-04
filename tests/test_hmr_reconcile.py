@@ -608,7 +608,21 @@ def test_a_host_graph_decides_which_modules_reload(
     assert "virtual" in sys.modules
 
 
+FRESH_QUIRKS = {
+    "plain": ("", ""),
+    # the job reloads a module that it created, and the rollback removes it too
+    "reloaded": ("", "importlib.reload(rb_fresh)\n"),
+    # a finder that has no `find_spec` is skipped, and the import goes on
+    "finder-without-find-spec": (
+        "junk = object()\nsys.meta_path.insert(1, junk)\n",
+        "sys.meta_path.remove(junk)\n",
+    ),
+}
+"""The lines of module code before and after `import rb_fresh`."""
+
+
 @pytest.mark.parametrize("import_runner", RUNNERS, indirect=True)
+@pytest.mark.parametrize("quirk", FRESH_QUIRKS)
 @pytest.mark.parametrize("failure", ["graph", "interrupt"])
 def test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were(
     root: Context,
@@ -616,6 +630,7 @@ def test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were(
     request: pytest.FixtureRequest,
     import_runner: ThreadRunner | None,
     failure: str,
+    quirk: str,
 ) -> None:
     plugins.write("rb_helper.py", "value = 1\n")
     entry = plugins.write(
@@ -646,9 +661,13 @@ def test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were(
     before = dict(sys.modules)
     finders = list(sys.meta_path)
     # the new source loads `rb_fresh` for the first time, and the rollback removes it
-    source = "import rb_helper\nimport rb_fresh\nvalue = 2\n"
-    if failure == "interrupt":
-        source = "import rb_fresh\nraise KeyboardInterrupt\n"
+    before_fresh, after_fresh = FRESH_QUIRKS[quirk]
+    head, tail = "import importlib\nimport sys\n", "value = 2\n"
+    if failure == "graph":
+        head += "import rb_helper\n"
+    else:
+        tail = "raise KeyboardInterrupt\n"
+    source = f"{head}{before_fresh}import rb_fresh\n{after_fresh}{tail}"
     changed = plugins.write("rb_helper.py", source)
 
     with pytest.raises(ValueError if failure == "graph" else KeyboardInterrupt):
@@ -663,6 +682,14 @@ def test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were(
     assert root.bail("reconcile/rb") == "v1"
 
 
+BYSTANDER_SOURCE = """
+import dep
+from hmr_fixtures import STATS
+
+if STATS.pop("fail_once", False):
+    raise ImportError("not ready")
+"""
+
 BYSTANDERS = {
     # another thread imports the module while the imports run
     "other-thread": """
@@ -670,6 +697,47 @@ BYSTANDERS = {
         thread.start()
         thread.join(timeout=5)
         STATS["joined"] = not thread.is_alive()
+    """,
+    # the imports only looked the name up, and another thread then imports it
+    "lookup-first": """
+        importlib.util.find_spec("bystander")
+        thread = threading.Thread(target=__import__, args=("bystander",))
+        thread.start()
+        thread.join(timeout=5)
+        STATS["joined"] = not thread.is_alive()
+    """,
+    # an import of the name failed and left no module; another thread then imports it
+    "failed-import-first": """
+        STATS["fail_once"] = True
+        try:
+            import bystander
+        except ImportError:
+            pass
+        thread = threading.Thread(target=__import__, args=("bystander",))
+        thread.start()
+        thread.join(timeout=5)
+        STATS["joined"] = not thread.is_alive()
+    """,
+    # the module existed before the imports, and the module code runs it again
+    "reloaded": """
+        importlib.reload(sys.modules["bystander"])
+        STATS["joined"] = True
+    """,
+    # a finder that module code puts ahead of the recorder finds the module
+    "finder-ahead": """
+        class Ahead:
+            def find_spec(self, name, path, target=None):
+                if name == "bystander":
+                    file = os.path.join(os.path.dirname(__file__), "bystander.py")
+                    return importlib.util.spec_from_file_location(name, file)
+
+        ahead = Ahead()
+        sys.meta_path.insert(0, ahead)
+        try:
+            import bystander
+        finally:
+            sys.meta_path.remove(ahead)
+        STATS["joined"] = True
     """,
     # the module code puts a module into `sys.modules` itself
     "by-hand": """
@@ -693,7 +761,11 @@ def test_a_module_that_the_import_system_did_not_find_for_the_imports_stays_load
     request.addfinalizer(lambda: sys.modules.pop("bystander", None))
     env.write("dep", "value = 'v1'\n")
     env.load("entry", "import dep\n" + component("entry", "v1"))
-    env.write("bystander", "import dep\n")
+    if bystander == "reloaded":
+        env.write("bystander", "value = 1\n")
+        __import__("bystander")
+    else:
+        env.write("bystander", BYSTANDER_SOURCE)
     env.reload()
     dep = sys.modules["dep"]
     finders = list(sys.meta_path)
@@ -701,6 +773,9 @@ def test_a_module_that_the_import_system_did_not_find_for_the_imports_stays_load
     # an `import bystander` links against the new `dep`, which does not stay
     source = (
         textwrap.dedent("""
+        import importlib
+        import importlib.util
+        import os
         import sys
         import threading
         from types import ModuleType
