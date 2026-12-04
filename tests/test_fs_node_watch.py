@@ -702,6 +702,22 @@ def test_a_failure_of_one_directory_of_the_plan_takes_the_kept_ones_off(
         harness.end_all()
 
 
+@pytest.mark.parametrize(
+    "config", [None, WatchdogConfig()], ids=["no-config", "no-mount-point"]
+)
+def test_a_provider_without_a_mount_point_mounts_at_the_root(
+    config: WatchdogConfig | None,
+) -> None:
+    """A provider with no mount point serves the root of the working directory's
+    drive. The test reads the mount, and starts no watch."""
+    root = Context(ImmediateScheduler())
+    root.use(FsService)
+    root.use(WatchdogProvider, config)
+    with pytest.raises(CordisError, match="a provider is already mounted at"):
+        root["fs"].mount(os.path.abspath(os.sep), object())
+    root.fiber.dispose()
+
+
 def test_an_observer_whose_watch_shape_pycordis_does_not_know_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -452,10 +452,6 @@ class _ReportWindow:
         self._seconds = seconds
         self._due: dict[tuple[_Connection, str], float] = {}
 
-    def __bool__(self) -> bool:
-        """Tell whether a report is pending."""
-        return bool(self._due)
-
     def request(self, connection: "_Connection", path: str, at: float) -> None:
         """Count an event of `path` at `at`, and open its window if none is open."""
         self._due.setdefault((connection, path), at + self._seconds)
@@ -824,7 +820,7 @@ class WatchdogProvider(BaseProvider):
         """
         if not HAS_WATCHDOG:  # pragma: no cover - depends on the install
             raise ImportError(_MISSING_PACKAGE) from _IMPORT_ERROR
-        mount = os.path.abspath(os.sep) if config is None else config.mount
+        mount = None if config is None else config.mount
         if mount is None:
             mount = os.path.abspath(os.sep)
         super().__init__(ctx, ProviderConfig(mount=mount))

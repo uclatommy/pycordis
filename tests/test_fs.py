@@ -391,7 +391,10 @@ def test_watch_resolves_the_location_it_routes(fs: FsService) -> None:
     "fs-node/watch.spec.ts::Fs::watch::error::passes an error of a `change` "
     "listener to the `error` listeners"
 )
-def test_a_sync_listener_failure_goes_to_the_error_listeners(fs: FsService) -> None:
+@pytest.mark.parametrize("disposes", [False, True], ids=["live", "disposed-first"])
+def test_a_sync_listener_failure_goes_to_the_error_listeners(
+    fs: FsService, disposes: bool
+) -> None:
     provider = FakeProvider()
     fs.mount(DATA, provider)
     watcher = fs.watch(FILE)
@@ -399,6 +402,8 @@ def test_a_sync_listener_failure_goes_to_the_error_listeners(fs: FsService) -> N
     errors: list[BaseException] = []
 
     def fail(_path: str) -> None:
+        if disposes:
+            watcher.dispose()
         raise boom
 
     watcher.on("change", fail)
@@ -406,7 +411,8 @@ def test_a_sync_listener_failure_goes_to_the_error_listeners(fs: FsService) -> N
 
     provider.calls[0].sink.change(FILE)
 
-    assert errors == [boom]
+    # A listener that ends the watch before it fails reports to no listener.
+    assert errors == ([] if disposes else [boom])
 
 
 @pytest.mark.upstream(

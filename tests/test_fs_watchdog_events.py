@@ -23,6 +23,7 @@ from watchdog.events import (  # noqa: E402
     DirMovedEvent,
     FileModifiedEvent,
     FileMovedEvent,
+    FileSystemEvent,
     FileSystemEventHandler,
 )
 from watchdog.observers.api import ObservedWatch  # noqa: E402
@@ -285,6 +286,48 @@ def test_an_empty_filter_reports_no_change(rig: _Rig) -> None:
     assert file.changes == []
 
 
+@pytest.mark.parametrize(
+    "event",
+    [
+        lambda rig: FileModifiedEvent(os.fsencode(rig.path("a.txt"))),
+        lambda rig: FileMovedEvent("", rig.path("a.txt")),
+        lambda rig: FileMovedEvent(rig.path("a.txt"), ""),
+    ],
+    ids=["bytes-path", "unnamed-source", "unnamed-destination"],
+)
+def test_an_event_reports_the_paths_it_names(
+    rig: _Rig, event: Callable[[_Rig], FileSystemEvent]
+) -> None:
+    """An observer can name a path as bytes. It names the side of a move that it
+    could not pair with an empty path, which reports nothing."""
+    sink, handler, _ = rig.watch(rig.dir)
+
+    handler.dispatch(event(rig))
+    rig.advance(WINDOW * 10)
+
+    assert sink.changes == [rig.path("a.txt")]
+
+
+def test_a_schedule_that_does_not_come_off_is_logged(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A directory whose schedule the observer refuses to remove is logged, and the
+    watch ends all the same."""
+    for name in ("ended", "kept"):
+        Path(rig.path(name)).mkdir()
+    _, _, end = rig.watch(rig.path("ended"))
+    rig.watch(rig.path("kept"))  # keeps the observer running
+
+    def refuse(self: object, watch: ObservedWatch) -> None:
+        raise RuntimeError("busy")
+
+    monkeypatch.setattr(watchdog_module.Observer, "unschedule", refuse)
+    with caplog.at_level("ERROR", logger=watchdog_module.__name__):
+        rig.finish(end)
+
+    assert f"failed to release the watch of {rig.path('ended')}" in caplog.text
+
+
 def test_a_move_of_a_directory_reports_no_change(rig: _Rig) -> None:
     sink, handler, _ = rig.watch(rig.dir)
 
@@ -307,18 +350,26 @@ def test_a_watched_file_reports_its_own_path_for_each_side_of_a_move(
 
 
 @pytest.mark.parametrize(
+    "event",
+    [DirCreatedEvent, lambda path: DirMovedEvent("", path)],
+    ids=["created", "moved-in-from-an-unnamed-source"],
+)
+@pytest.mark.parametrize(
     ("directory", "reported"),
     [("pkg/new", True), ("other", False)],
     ids=["kept", "kept-out"],
 )
 def test_a_directory_made_after_the_schedule_reports_its_files_when_the_filter_keeps_it(
-    rig: _Rig, directory: str, reported: bool
+    rig: _Rig,
+    directory: str,
+    reported: bool,
+    event: Callable[[str], FileSystemEvent],
 ) -> None:
     """A new directory reports nothing; a kept file in it reports."""
     sink, handler, _ = rig.watch(rig.dir, filter=["pkg/**"])
     Path(rig.path(directory)).mkdir(parents=True)
 
-    handler.dispatch(DirCreatedEvent(rig.path(directory)))
+    handler.dispatch(event(rig.path(directory)))
     rig.advance(WINDOW * 10)
     assert sink.changes == []
 
