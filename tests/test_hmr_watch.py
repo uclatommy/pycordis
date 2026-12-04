@@ -283,39 +283,48 @@ def pump(watched: Watched, until: Callable[[], bool], seconds: float) -> None:
     "hmr/watch.spec.ts::Hmr with fs::does not watch with empty `files`"
 )
 @pytest.mark.parametrize(
-    ("options", "expected"),
+    ("options", "expected", "warns"),
     [
         pytest.param(
             lambda where: {"scope": (where, UNMOUNTED), "files": FILTER},
             lambda where: [(where, FILTER), (UNMOUNTED, FILTER)],
+            False,
             id="one-watch-per-scope-directory-with-the-configured-filter",
         ),
         pytest.param(
             lambda where: {"scope": ()},
             lambda where: [(os.getcwd(), WatchConfig().files)],
+            False,
             # The default scope makes the module graph read the working directory, so
             # the call takes longer as the process loads more modules.
             marks=pytest.mark.slow,
             id="the-working-directory-without-a-scope",
         ),
-        pytest.param(lambda where: {"files": ()}, lambda where: [], id="empty-files"),
         pytest.param(
-            lambda where: {"enabled": False}, lambda where: [], id="not-enabled"
+            lambda where: {"files": ()}, lambda where: [], True, id="empty-files"
+        ),
+        pytest.param(
+            lambda where: {"enabled": False}, lambda where: [], False, id="not-enabled"
         ),
     ],
 )
 def test_the_watch_covers_the_scope_directories_with_the_configured_filter(
     plugins: PluginDir,
+    caplog: pytest.LogCaptureFixture,
     options: Callable[[str], dict[str, Any]],
     expected: Callable[[str], list[tuple[str, tuple[str, ...]]]],
+    warns: bool,
 ) -> None:
     """The watch asks the `fs` service for one watch per scope directory, with the
     `files` of the config as the filter. Without a scope it covers the working
     directory, the directory that the default module graph uses, and with the watch
-    off or with empty `files` it asks for nothing."""
+    off or with empty `files` it asks for nothing. An enabled watch with empty `files`
+    logs a warning, because the host asked for a watch that does not start."""
     where = str(plugins.path)
-    watched = start_watch(plugins, **options(where))
+    with caplog.at_level(logging.WARNING, logger="pycordis.hmr"):
+        watched = start_watch(plugins, **options(where))
     assert watch_paths(watched) == expected(where)
+    assert ("the watch is enabled with empty files" in caplog.text) == warns
     watched.root.fiber.dispose()
 
 

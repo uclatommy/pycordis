@@ -162,7 +162,7 @@ class WatchConfig:
         files: The glob patterns that say which entry below a scope directory the
             watch keeps, as the `filter` of `FsService.watch`. A pattern is
             relative to the watched directory. No watch starts when the tuple is
-            empty.
+            empty; with `enabled`, the service then logs a warning.
         debounce: The quiet time in seconds. A change restarts the wait, and the
             changes of one wait reload in one transaction.
     """
@@ -455,7 +455,12 @@ class Hmr(Service):
         self._tail: Deferred[None] | None = None
         self._running: _Running | None = None
         self._releasing = False
-        if self.config.watch.enabled and self.config.watch.files:
+        watch = self.config.watch
+        if watch.enabled and not watch.files:
+            self._logger.warning(
+                "the watch is enabled with empty files: no watch starts"
+            )
+        elif watch.enabled:
             ctx.inject(["fs", "timer"], self._start_watch)
 
     @property
