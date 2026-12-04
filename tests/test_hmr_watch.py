@@ -405,6 +405,51 @@ def test_a_failed_batch_retries_its_paths_with_the_next_one(
     root.fiber.dispose()
 
 
+@pytest.mark.parametrize("service", [TimerService, FakeFs], ids=["timer", "fs"])
+def test_the_batch_outlives_a_change_of_the_fs_or_timer_provider(
+    plugins: PluginDir, service: type
+) -> None:
+    """A new provider of `fs` or `timer` restarts the watch, and the watch keeps the
+    paths it held: the change of a window that the old provider left open reloads, and
+    the paths of an aborted unit come back with it."""
+    dep = plugins.write("outlive_dep.py", dep_source("v1"))
+    module = plugins.write(
+        "outlive_mod.py", dependent_source().replace("retry_dep", "outlive_dep")
+    )
+    fibers: list[Fiber] = []
+    watched = start_watch(
+        plugins,
+        timer=service is not TimerService,
+        fs=None if service is FakeFs else FakeFs,
+        prepare=lambda context: fibers.append(context.use(service)),
+    )
+    root = watched.root
+    root.use(importlib.import_module("outlive_mod").apply)
+    first = sorted([str(dep), str(module)])
+
+    # The unit aborts, so the watch keeps both of its paths.
+    plugins.write("outlive_dep.py", dep_source("v2"))
+    plugins.write("outlive_mod.py", broken_source().replace("retry_dep", "outlive_dep"))
+    for path in first:
+        root["fs"].change(path)
+    watched.clock.advance(DEBOUNCE)
+    assert root.bail("hmr-watch/retry") == "v1"
+
+    # The repair of the component arrives, and the provider changes inside its window.
+    plugins.write(
+        "outlive_mod.py", dependent_source().replace("retry_dep", "outlive_dep")
+    )
+    root["fs"].change(module)
+    watched.clock.advance(DEBOUNCE / 2)
+    fibers[0].dispose()
+    root.use(service)
+    watched.clock.advance(DEBOUNCE)
+
+    assert watched.batches == [first, first]
+    assert root.bail("hmr-watch/retry") == "v2"
+    root.fiber.dispose()
+
+
 def test_a_deleted_module_file_is_not_retried(plugins: PluginDir) -> None:
     """A unit that aborts because its file is gone keeps nothing for the next batch.
 

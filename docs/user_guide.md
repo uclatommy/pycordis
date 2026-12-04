@@ -610,7 +610,9 @@ not import. A production host can restart instead.
 `WatchConfig(enabled=True)`, the service asks the service for `fs` for one watch per scope entry
 of `HmrConfig.scope`, with `files` as the filter of each watch and `debounce` in seconds, and
 reloads the changes that one debounce window collected in one transaction. The watch needs a
-provider for `fs` and one for `timer`, which serves the debounce.
+provider for `fs` and one for `timer`, which serves the debounce. When one of these providers
+changes, the watch starts again and keeps the changes that it has not reloaded yet. If
+`files` is empty, no watch starts, and with `enabled=True` the service logs a warning.
 
 Without `watch`, the host watches its own files and calls `reconcile` with the changed paths.
 `reconcile` takes a function that returns the paths (absolute paths of files or directories), and

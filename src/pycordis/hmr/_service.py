@@ -257,9 +257,12 @@ class _Running:
 class _Watch:
     """The file watch of `Hmr`: it collects changes and reloads one batch.
 
-    This part runs in its own fiber, which needs the `fs` service for the watches
-    and the `timer` service for the debounce, so it loads once both have a
-    provider and ends with `Hmr`.
+    The batch lives as long as `Hmr`. The connections that fill it, the watches of
+    the scope directories and the debounce timer, run in their own fiber, which
+    needs the `fs` service and the `timer` service: `connect` runs each time that
+    fiber loads, and its effects end when a provider goes. A new connection keeps
+    the batch, and restarts the wait when the batch holds a change that the wait of
+    the old one did not end.
 
     A `change` event adds its path to the batch and restarts the debounce wait.
     When a wait ends, one transaction reloads the batch: the paths of the changes
@@ -271,26 +274,35 @@ class _Watch:
     what that one kept.
     """
 
-    def __init__(self, hmr: "Hmr", ctx: "Context") -> None:
-        config = hmr.config.watch
+    def __init__(self, hmr: "Hmr") -> None:
         self._hmr = hmr
-        self._logger = ctx.logger("hmr")
+        self._logger = hmr.ctx.logger("hmr")
         self._stashed: set[str] = set()
         self._retained: set[str] = set()
         # The end of the last queued flush. Each flush waits for the flushes before
         # it, so that it sees the paths that the last one kept. The first flush has
         # nothing to wait for, so this one starts resolved.
         self._flushing = Deferred.resolved(None)
-        self._send = ctx["debounce"](self._flush_later, config.debounce)
-        for directory in hmr._scope:
-            self._logger.info("watching %s in %s", list(config.files), directory)
-            watch = ctx["fs"].watch(directory, filter=config.files)
-            watch.on("change", self._on_change)
 
-    def _on_change(self, path: str) -> None:
-        self._logger.debug("change detected at %s", path)
-        self._stashed.add(path)
-        self._send()
+    def connect(self, ctx: "Context") -> None:
+        """Watch the scope directories, in the fiber that injects `fs` and `timer`.
+
+        The watches and the debounce timer are effects of that fiber, so they end
+        with it, and the batch stays for the next connection.
+        """
+        config = self._hmr.config.watch
+        send = ctx["debounce"](self._flush_later, config.debounce)
+
+        def on_change(path: str) -> None:
+            self._logger.debug("change detected at %s", path)
+            self._stashed.add(path)
+            send()
+
+        for directory in self._hmr._scope:
+            self._logger.info("watching %s in %s", list(config.files), directory)
+            ctx["fs"].watch(directory, filter=config.files).on("change", on_change)
+        if self._stashed:
+            send()
 
     def _flush_later(self) -> None:
         """Add one flush behind the flushes that are already queued."""
@@ -461,7 +473,7 @@ class Hmr(Service):
                 "the watch is enabled with empty files: no watch starts"
             )
         elif watch.enabled:
-            ctx.inject(["fs", "timer"], self._start_watch)
+            ctx.inject(["fs", "timer"], _Watch(self).connect)
 
     @property
     def _logger(self) -> Logger:
@@ -512,15 +524,6 @@ class Hmr(Service):
         """
         if Hmr._active is not get_original(self) or self._releasing:
             raise CordisError("Context has been disposed")
-
-    def _start_watch(self, ctx: Context) -> None:
-        """Watch the scope directories for as long as this service runs.
-
-        The watches and the debounce timer are effects of the fiber that runs them,
-        so they end with that fiber, and the change listeners that fiber holds keep
-        the batch they collect.
-        """
-        _Watch(self, ctx)
 
     @owner_thread("ctx.scheduler")
     def reconcile(self, changes: Changes) -> Deferred[ReloadResult]:

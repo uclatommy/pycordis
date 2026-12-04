@@ -4622,7 +4622,7 @@ status = "adapted"
 hash = "f046a24fe1ae784dcfa2636771f8e3bfd5657f0d9151f5f40602e786202d72e2"
 divergence = "hmr-watch"
 target = "pycordis.hmr._service._Watch"
-note = "Instead of one private `Hmr._watch()` method with one `base` directory and a `setTimeout` debounce, the watch is the `_Watch` collaborator of `Hmr`, which `Hmr._start_watch` starts in the fiber that injects the `fs` service and the `timer` service. The watch paths are the scope entries of `Hmr`, one watch per directory, and the debounce is `timer.debounce` in seconds."
+note = "Instead of one private `Hmr._watch()` method with one `base` directory and a `setTimeout` debounce, the watch is the `_Watch` collaborator of `Hmr`: it holds the batch for as long as `Hmr` runs, and `_Watch.connect` starts the watches and the debounce in the fiber that injects the `fs` service and the `timer` service. The watch paths are the scope entries of `Hmr`, one watch per directory, and the debounce is `timer.debounce` in seconds."
 
 [items."hmr/src/index.ts:Hmr.constructor"]
 status = "adapted"
