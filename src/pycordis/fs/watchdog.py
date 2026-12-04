@@ -354,12 +354,14 @@ class _Dispatch(FileSystemEventHandler):
 
         Args:
             event: The event `watchdog` reported. A modification of a kept
-                path reports a change, and so does a move that takes a kept
-                path away or brings one in: an observer names the moved path
-                as the source of the event, and names the path that replaced
-                it as the destination. A created, deleted, or closed event
-                reports no change, because a file that is added, removed, or
-                only opened does not change the watched path, and a write
+                path reports a change, and so does a deletion of a kept file,
+                and a move that takes a kept path away or brings one in: an
+                observer names the moved path as the source of the event, and
+                names the path that replaced it as the destination. A file
+                that moves out of the watched tree is a deletion on an
+                observer that reports no destination for it. A created or
+                closed event reports no change, because a file that is only
+                added or opened does not change the watched path, and a write
                 reports its own modification. A synthetic event reports no
                 change either, because it is the handler's guess about a
                 rename it could not pair, not a notification. An event of a
@@ -377,6 +379,8 @@ class _Dispatch(FileSystemEventHandler):
             self._moved(event, path)  # type: ignore[arg-type]
         elif kind == "modified":
             self._changed(path, event.is_directory)
+        elif kind == "deleted" and not event.is_directory:
+            self._changed(path, False)
 
     def stop(self) -> None:
         """Cancel the pending report and stop reporting."""
@@ -631,7 +635,9 @@ class WatchdogProvider(BaseProvider):
     A report names the path the watch holds, and no other path. A change of a
     file below a watched directory is a change of that directory, so the report
     names the directory. A watch of a file reports its own path, and a rename
-    that replaces the file gives one report of that path. The provider follows
+    that replaces the file gives one report of that path. A deletion of a file
+    is a change of it, and so is a move of a file out of the watched tree, which
+    Linux and Windows report as a deletion. The provider follows
     symbolic links, which is what the platform watches: it compares an event
     with the resolved form of the watch path, so a watch path that goes through
     a symbolic link still reports, and the report names the linked path the

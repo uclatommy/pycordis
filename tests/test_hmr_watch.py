@@ -427,6 +427,30 @@ def test_a_failed_batch_retries_its_paths_with_the_next_one(
     root.fiber.dispose()
 
 
+def test_a_deleted_module_file_is_not_retried(plugins: PluginDir) -> None:
+    """A unit that aborts because its file is gone keeps nothing for the next batch.
+
+    The file has no new code to read. The component keeps its old code, and a file
+    that comes back is reported as a change of its own.
+    """
+    module = plugins.write("gone_mod.py", component_source("v1", key="gone"))
+    other = plugins.write("other_mod.py", component_source("v1", key="other"))
+    watched = start_watch(plugins)
+    root = watched.root
+    root.use(importlib.import_module("gone_mod").apply)
+    assert watched.fs is not None
+
+    module.unlink()
+    watched.fs.change(module)
+    watched.clock.advance(DEBOUNCE)
+    watched.fs.change(other)
+    watched.clock.advance(DEBOUNCE)
+
+    assert watched.batches == [[str(module)], [str(other)]]
+    assert root.bail("hmr-watch/gone") == "v1"
+    root.fiber.dispose()
+
+
 def test_a_transaction_that_rejects_keeps_its_whole_batch(
     plugins: PluginDir,
     caplog: pytest.LogCaptureFixture,

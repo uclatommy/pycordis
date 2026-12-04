@@ -512,8 +512,8 @@ def test_a_watched_file_replaced_with_a_link_reports_the_new_watch(
     harness.touch(target)
     harness.wait_for_change(changes)
 
-    # The watch holds the name of the entry, so the report keeps that name, and
-    # the new entry is watched as the directory it points to.
+    # The removal of the file is a change, and the watch holds the name of the
+    # entry, so the report keeps that name.
     assert harness.paths(changes) == {old}
 
 
@@ -533,6 +533,7 @@ def test_a_watched_link_to_a_directory_replaced_with_a_file_reports_the_watch(
     harness.drain(changes)
 
     os.remove(old)
+    harness.drain(changes)  # the removal is a change of its own
     old.write_text("a file now", encoding="utf-8")
     harness.touch(target)
     harness.wait_for_change(changes)
@@ -568,6 +569,20 @@ def test_moving_a_watched_file_away_reports_the_watch(harness: _Harness) -> None
     harness.wait_for_change(changes)
 
     assert harness.paths(changes) == {file_path}
+
+
+@pytest.mark.parametrize("watched", ["file", "directory"])
+def test_a_deleted_file_reports_the_watch(harness: _Harness, watched: str) -> None:
+    """A deletion is a change: the watch of the file, or of its directory, reports."""
+    file_path = harness.make("file.txt")
+    target = file_path if watched == "file" else os.fspath(harness.dir)
+
+    _, changes = harness.watch(target)
+    harness.drain(changes)
+    os.remove(file_path)
+    harness.wait_for_change(changes)
+
+    assert harness.paths(changes) == {target}
 
 
 def test_a_change_outside_the_watched_directory_reports_nothing_to_the_watch(

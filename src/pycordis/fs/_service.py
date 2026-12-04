@@ -38,8 +38,9 @@ class FsProvider(Protocol):
         """Start serving one watch, and return a function that disposes it.
 
         The provider reports the first `ready` when the initial scan of the
-        location is done, and reports a `change` for every file that changes
-        at or below the location. It reports nothing after the disposer runs.
+        location is done, and reports a `change` for every file that is
+        modified, replaced, or deleted at or below the location. It reports
+        nothing after the disposer runs.
 
         Args:
             sink: The event entry point of this connection. It is closed

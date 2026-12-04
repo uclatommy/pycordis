@@ -49,13 +49,14 @@ def retry_paths(changes: Iterable[str], modules: Iterable[str]) -> set[str]:
     After a unit aborts, its modules are in `sys.modules` with their old code, so
     a later transaction applies the change only when it reads those files again.
     A changed path is needed again when the file of one of the modules is that
-    path or lies below it.
+    path or lies below it. A module whose file is gone has no new code to read, so
+    it needs no retry: a file that comes back is a new change.
     """
     anchors = {os.path.normpath(root) for root in changes}
     return {
         root
         for file in module_files(modules).values()
-        if (root := containing_root(file, anchors)) is not None
+        if os.path.exists(file) and (root := containing_root(file, anchors)) is not None
     }
 
 

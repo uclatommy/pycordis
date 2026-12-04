@@ -74,6 +74,8 @@ class WatchSink:
     def change(self, path: str | os.PathLike[str]) -> None:
         """Report a changed file at or below the watched location.
 
+        A change is a modification, a replacement, or a deletion of the file.
+
         Args:
             path: The absolute path of the changed file, in the form that
                 `Hmr.reconcile` and the other path consumers take.
