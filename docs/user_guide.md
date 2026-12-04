@@ -586,9 +586,15 @@ the live fibers of their components to the new code. A fiber keeps its identity,
 and its place in the fiber tree. `pycordis.hmr` is a public module that `import pycordis` does
 not import. A production host can restart instead.
 
-The host watches its own files and calls `reconcile` with the changed paths. `reconcile` takes a
-function that returns the paths (absolute paths of files or directories), and it returns a
-`Deferred` of a `ReloadResult`.
+`Hmr` can also watch the files itself. `HmrConfig.watch` takes a `WatchConfig`. With
+`WatchConfig(enabled=True)`, the service asks the service for `fs` for one watch per scope entry
+of `HmrConfig.scope`, with `files` as the filter of each watch and `debounce` in seconds, and
+reloads the changes that one debounce window collected in one transaction. The watch needs a
+provider for `fs` and one for `timer`, which serves the debounce.
+
+Without `watch`, the host watches its own files and calls `reconcile` with the changed paths.
+`reconcile` takes a function that returns the paths (absolute paths of files or directories), and
+it returns a `Deferred` of a `ReloadResult`.
 
 ```python
 import sys

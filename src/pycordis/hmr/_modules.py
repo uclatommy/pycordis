@@ -11,27 +11,65 @@ from pycordis.hmr._graph import loaded_module, module_file
 from pycordis.registry import Component, RegistryService, Runtime
 
 
+def module_files(names: Iterable[str]) -> dict[str, str]:
+    """Return the file of each loaded module of `names` that has one, by name.
+
+    Each path is absolute and normalized, so it compares with the paths that
+    `FsService.resolve` gives and with the paths of a `change` event.
+    """
+    files: dict[str, str] = {}
+    for name in names:
+        module = loaded_module(name)
+        if module is None:
+            continue
+        file = module_file(module)
+        if file is not None:
+            files[name] = os.path.abspath(file)
+    return files
+
+
+def containing_root(path: str, roots: set[str]) -> str | None:
+    """Return the root of `roots` that `path` is or lies below, or `None`.
+
+    The walk goes one whole path segment at a time, so the root `/a/root` does
+    not hold for the file `/a/root-sibling/m.py`.
+    """
+    while True:
+        if path in roots:
+            return path
+        parent = os.path.dirname(path)
+        if parent == path:
+            return None
+        path = parent
+
+
+def retry_paths(changes: Iterable[str], modules: Iterable[str]) -> set[str]:
+    """Return the changed paths that a retry of `modules` needs again.
+
+    After a unit aborts, its modules are in `sys.modules` with their old code, so
+    a later transaction applies the change only when it reads those files again.
+    A changed path is needed again when the file of one of the modules is that
+    path or lies below it.
+    """
+    anchors = {os.path.normpath(root) for root in changes}
+    return {
+        root
+        for file in module_files(modules).values()
+        if (root := containing_root(file, anchors)) is not None
+    }
+
+
 def match_roots(roots: set[str], names: Iterable[str]) -> set[str]:
     """Return the names of the loaded modules whose files are a root or lie below one.
 
     The ancestors of each file are looked up in `roots`, so a root matches whole path
     segments only: `/a/root` does not match `/a/root-sibling/m.py`.
     """
-    matched: set[str] = set()
-    for name in names:
-        file = module_file(sys.modules[name])
-        if file is None:
-            continue
-        path = os.path.normpath(os.path.abspath(file))
-        while True:
-            if path in roots:
-                matched.add(name)
-                break
-            parent = os.path.dirname(path)
-            if parent == path:
-                break
-            path = parent
-    return matched
+    return {
+        name
+        for name, file in module_files(names).items()
+        if containing_root(file, roots) is not None
+    }
 
 
 @dataclass(frozen=True, slots=True)

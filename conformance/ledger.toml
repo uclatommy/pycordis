@@ -4615,10 +4615,11 @@ hash = "7f54370e5d8701127bcc1cfb438e3059ef04caae77e35f800581f07ee2643f93"
 note = "A module is its name, so no path is shown relative to a base directory."
 
 [items."hmr/src/index.ts:Hmr._watch"]
-status = "diverged"
+status = "adapted"
 hash = "f046a24fe1ae784dcfa2636771f8e3bfd5657f0d9151f5f40602e786202d72e2"
 divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+target = "pycordis.hmr._service._Watch"
+note = "Instead of one private `Hmr._watch()` method with one `base` directory and a `setTimeout` debounce, the watch is the `_Watch` collaborator of `Hmr`, which `Hmr._start_watch` starts in the fiber that injects the `fs` service and the `timer` service. The watch paths are the scope entries of `Hmr`, one watch per directory, and the debounce is `timer.debounce` in seconds."
 
 [items."hmr/src/index.ts:Hmr.constructor"]
 status = "adapted"
@@ -5388,143 +5389,127 @@ note = "A helper of the Node test suite. The tests use the fixtures of `tests/hm
 [items."hmr/tests/watch.spec.ts:<rest>"]
 status = "not-applicable"
 hash = "211fe08eb2e34e464edc46814d28f4f05c51a892662756d327e78889249ada95"
-note = "A helper of the Node test suite. The tests use the fixtures of `tests/hmr_fixtures.py`."
+note = "A helper of the Node test suite. The watch tests use `FakeFs` in `tests/fs_fakes.py` and the fixtures of `tests/hmr_fixtures.py`."
 
 [items."hmr/tests/watch.spec.ts:FakeFs"]
 status = "not-applicable"
 hash = "0e466bf74c009f3c919af588175a388c10ffbc06df73713de09d76fca6008aa4"
-note = "A helper of the Node test suite. The tests use the fixtures of `tests/hmr_fixtures.py`."
+note = "`FakeFs` in `tests/fs_fakes.py` serves the `fs` name with watches that a test reports a change on."
 
 [items."hmr/tests/watch.spec.ts:FakeFs.constructor"]
 status = "not-applicable"
 hash = "6c0f9fdcc26a2f445a2897833b9ea6558ec5f5592943b3d1fbc1d915593e5e8c"
-note = "A helper of the Node test suite. The tests use the fixtures of `tests/hmr_fixtures.py`."
+note = "`FakeFs` in `tests/fs_fakes.py` has no directory tree to mount: it records each watch call, and the test writes its files under `tmp_path`."
 
 [items."hmr/tests/watch.spec.ts:FakeFs.watch"]
 status = "not-applicable"
 hash = "dfb1ec8d5c65fb02d59daf761beceb034cc198a4a8ccd8892f51660c7dd25334"
-note = "A helper of the Node test suite. The tests use the fixtures of `tests/hmr_fixtures.py`."
+note = "`FakeFs.watch` in `tests/fs_fakes.py` records the path and the filter of every watch and returns a `FakeFsWatch`."
 
 [items."hmr/tests/watch.spec.ts:Watch"]
 status = "not-applicable"
 hash = "86880a1c6b3fa6fb2b49e7e74f0bfe45c2351e5731488c45b406fb5ba034d433"
-note = "A helper of the Node test suite. The tests use the fixtures of `tests/hmr_fixtures.py`."
+note = "`FakeFsWatch` in `tests/fs_fakes.py` is the watch of one path; a change event reaches the callback that `on` registered."
 
 [items."hmr/tests/watch.spec.ts:change"]
 status = "not-applicable"
 hash = "b2f3b40a7f5abfabd8e0f309a12389f3dd1a437619bdc55e582c5371484aa60c"
-note = "A helper of the Node test suite. The tests use the fixtures of `tests/hmr_fixtures.py`."
+note = "`FakeFs.change` in `tests/fs_fakes.py` gives one change event to the watch of one path."
 
 [items."hmr/tests/watch.spec.ts:component"]
 status = "not-applicable"
 hash = "8daae61a2c6f48db37cfc3195b6a09244e3973cef1a185e1655ee0af82526d90"
-note = "A helper of the Node test suite. The tests use the fixtures of `tests/hmr_fixtures.py`."
+note = "`component_source` in `tests/test_hmr_watch.py` writes a plugin module that reports one value, and its `key` names the event that carries the value."
 
 [items."hmr/tests/watch.spec.ts:fixtureDir"]
 status = "not-applicable"
 hash = "3caa4ec0f4bd2d2e32bc004db5d2ddd9fca9bf216781102cbd56c842e63df3eb"
-note = "A helper of the Node test suite. The tests use the fixtures of `tests/hmr_fixtures.py`."
+note = "`tests/hmr_fixtures.py` gives the `plugins` fixture, whose `PluginDir.write` writes a plugin module on disk."
 
 [items."hmr/tests/watch.spec.ts:testDir"]
 status = "not-applicable"
 hash = "05c0a5e69137a6b19b176dbb8f0ad2581c46f3d7e518a47d4e6a93edd3b68ef1"
-note = "A helper of the Node test suite. The tests use the fixtures of `tests/hmr_fixtures.py`."
+note = "The watch tests write their files with `PluginDir.write` of the `plugins` fixture in `tests/hmr_fixtures.py`."
 
 [items."hmr/watch.spec.ts::Hmr with fs::base::accepts a absolute path without a context directory"]
-status = "diverged"
+status = "not-applicable"
 hash = "1e0eec99f54f1f66a05772487ba081fba29e74c73e90aa09abf42a40560b467a"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "A scope entry is a file system path, so no specifier is parsed. `add_scope` takes the entry as it is, and the watch path of the entry is `os.path.abspath` of it."
 
 [items."hmr/watch.spec.ts::Hmr with fs::base::accepts a drive-letter base"]
-status = "diverged"
+status = "not-applicable"
 hash = "ae9733eb1922ea4112d9031acf5e63e1922fcbdaddabe37377a2a7d52e847ad6"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "A drive-letter path is a Windows file system path, and `os.path.abspath` resolves it. There is no specifier parse to accept it."
 
 [items."hmr/watch.spec.ts::Hmr with fs::base::accepts a file URL without a context directory"]
-status = "diverged"
+status = "not-applicable"
 hash = "1e0eec99f54f1f66a05772487ba081fba29e74c73e90aa09abf42a40560b467a"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "A `from` value is a file system path, so the service takes no URL."
 
 [items."hmr/watch.spec.ts::Hmr with fs::base::accepts a relative path without a context directory"]
-status = "diverged"
+status = "not-applicable"
 hash = "1e0eec99f54f1f66a05772487ba081fba29e74c73e90aa09abf42a40560b467a"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "A `from` value is a file system path, and `add_scope` rejects a relative path with `invalid root {}, expected an absolute path`."
 
 [items."hmr/watch.spec.ts::Hmr with fs::base::defaults to the context directory"]
-status = "diverged"
+status = "not-applicable"
 hash = "3b6a13eebd5fa9afed417dd3fba2731982f62fb11ab9da43292be211d96a8873"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "The watch has no context directory. The host gives the scope entries to `add_scope`, and the watch covers each entry."
 
 [items."hmr/watch.spec.ts::Hmr with fs::base::defaults to the working directory without a context directory"]
-status = "diverged"
+status = "ported"
 hash = "4b76ecf2a461025ae24978b196409cbcc476c4d33591b2c0962bb6cbadc4a00a"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "Without a scope entry, the watch covers the working directory, which is also the root of the default module graph."
 
 [items."hmr/watch.spec.ts::Hmr with fs::base::resolves a relative base against the context"]
-status = "diverged"
+status = "not-applicable"
 hash = "03f441078d66db43e3bf55b203e81597d2f7055d6ed210f5e5ed8be19f5afef5"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "A `from` value is a file system path, and `add_scope` rejects a relative path with `invalid root {}, expected an absolute path`, so there is no base to resolve."
 
 [items."hmr/watch.spec.ts::Hmr with fs::does not watch with empty `files`"]
-status = "diverged"
+status = "ported"
 hash = "5c8f5f3db6dc1a9738cebb76d65cc028377212afabb0ded283c3c12307c009ec"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "An empty `files` tuple starts no watch."
 
 [items."hmr/watch.spec.ts::Hmr with fs::only reports a change to a host module"]
-status = "diverged"
+status = "ported"
 hash = "022339281d3162212387c5717b467601b3bc8cd088450fe64632ae472cb01c4a"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "One warning names the module of each host-module skip and states its reason. The path of the changed file stays known to the caller."
 
 [items."hmr/watch.spec.ts::Hmr with fs::reconciles the changes of one debounce window as a batch"]
-status = "diverged"
+status = "ported"
 hash = "31b7270647c131fe69e087dc038900db0e3ad5024dc1eba5f080a752ecb695cc"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "One transaction reloads the paths that one debounce window collected."
 
 [items."hmr/watch.spec.ts::Hmr with fs::reloads a component when its file changes on disk"]
-status = "diverged"
+status = "ported"
 hash = "b1ddd3a57b735e0dec284675fbd0dafe57482f3340c50d0171c82540980358c7"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "The `watchdog` provider reports the change, and the component runs the new code."
 
 [items."hmr/watch.spec.ts::Hmr with fs::retries an entry that a manifest has moved with the next batch"]
-status = "diverged"
+status = "not-applicable"
 hash = "6768da7c718c1f2ad11ae15531b26e0506e3bd35d6e8df87f648119cf9743699"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "Python resolves a module by name through `sys.path`, so a file that is renamed inside one directory cannot be told from a new file. The retry of the paths of an aborted unit is ported as `test_a_failed_batch_retries_its_paths_with_the_next_one`."
 
 [items."hmr/watch.spec.ts::Hmr with fs::retries an importer of a package that a nearer package shadows with the next batch"]
-status = "diverged"
+status = "not-applicable"
 hash = "006ed574e9e28b27917a2d5b504b7459d2ae7cc5a4f770730efdb67844c2da62"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "The Python import system has no shadowing of one package by a nearer one. The retry of the paths of an aborted unit is ported as `test_a_failed_batch_retries_its_paths_with_the_next_one`."
 
 [items."hmr/watch.spec.ts::Hmr with fs::retries the changes of a failed batch with a batch queued behind it"]
-status = "diverged"
+status = "not-applicable"
 hash = "5a3746475444f4cd6c8dcc05f2dae2e1ec1c4d6b978e3914e5904790745a33a6"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "Upstream holds its transaction in flight with a module top-level `await`, which module evaluation in Python has no form of, so no batch waits behind a held one. The Python counterparts are `test_a_window_that_opens_while_a_transaction_runs_waits_for_it` for a batch behind a running transaction, and `test_a_failed_batch_retries_its_paths_with_the_next_one` and `test_a_transaction_that_rejects_keeps_its_whole_batch` for the retry after a unit that aborts and after a transaction that rejects."
 
 [items."hmr/watch.spec.ts::Hmr with fs::retries the changes of a failed batch with the next one"]
-status = "diverged"
+status = "ported"
 hash = "1be7b74975bdd187016c74a67a40fa5a78d81bdbc91041fbf40ea1ba955c0506"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "The paths that concern a module of an aborted unit go into the next batch."
 
 [items."hmr/watch.spec.ts::Hmr with fs::watches `files` in `base`"]
-status = "diverged"
+status = "ported"
 hash = "b9118ee060aec5258b7cd24e94e3f7701f32880f458c55b82abbb90715d2d48e"
-divergence = "hmr-watch"
-note = "The host watches files and calls `reconcile` with the changed paths."
+note = "One watch per scope directory, each with the `files` filter of the config."
 
 [items."fs-node/file.spec.ts::NodeFs::access::rejects a missing file"]
 status = "pending"

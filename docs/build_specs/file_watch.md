@@ -853,7 +853,278 @@ call `clock.advance(0.1)`, and see that the fiber runs the new code. Then repeat
 **Docs**: `HmrConfig` and `WatchConfig` docstrings; the "Reload modules" section of the user
 guide; the `hmr-watch` row
 
-**Status**: ⏳ Not started
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `src/pycordis/hmr/_service.py` — `WatchConfig`, as "Hmr watch (Decisions 5, 7)" describes:
+  `enabled` (default `False`), `files` (default `fs.DEFAULT_WATCH_FILES`, which is
+  `('.', '!**/.*', '!**/__pycache__')`), `debounce` in seconds (default `0.1`); `HmrConfig.watch`.
+  `Hmr.__init__` runs `ctx.inject(["fs", "timer"], self._start_watch)` when `enabled` is set and
+  `files` is not empty. `Hmr._start_watch` loads the watch state under the name `hmr.watch`, and
+  needs no cleanup of its own: the watch fiber, its handles, and its debounce fiber are effects of
+  that load, and a handle made before a failed handle is undone too.
+- `src/pycordis/hmr/_service.py` (`_Watch`) — one `fs.watch` per `Hmr` scope entry, with
+  `filter=files`; one debounce timer, made once from the `timer` service API before the watches,
+  with `DEBOUNCE` from the test file used by each case (0.05 seconds); `_on_change` adds the path
+  and restarts the wait, so only the last report of a window arms the timer; `_flush` reloads one
+  window: `reconcile` with the retained paths and the stashed paths, the whole batch kept and one
+  warning logged when `reconcile` rejects, one warning listing each skipped module and its reason,
+  and `retry_paths` keeping the paths of an aborted unit for the next window; each flush waits for
+  the flush before it, and the first starts one step after the debounce callback, because
+  `reconcile` rejects a call made in the synchronous part of a running transaction
+- `src/pycordis/hmr/_modules.py` — `module_files`, `containing_root`, `retry_paths`: the paths a
+  retry needs again, from the modules of an aborted unit. `match_roots` now calls `containing_root`,
+  so the whole-segment rule has one place
+- `src/pycordis/hmr/__init__.py` — `WatchConfig` in the exports
+- `tests/fs_fakes.py` — `FakeFs` and `FakeFsWatch`: the in-test `fs` service. `FakeFs.watch` records
+  each call as a `FakeFsWatch` (path, options, listeners) in the list `watches`, and `FakeFs.change`
+  reports a path to each recorded watch whose path is that path or lies above it, by whole path
+  segments. The fake does not apply the filter, does not check a path, and does not remove a listener
+  when the fiber of its component ends
+- `docs/user_guide.md` ("Reload modules" — `HmrConfig.watch`) and `docs/architecture.md` (the
+  `hmr-watch` row: `omission` becomes `adaptation`, with the scope-entry reason and the default
+  `files` reason)
+- `conformance/ledger.toml` — 25 rows: 7 `ported` cases, 9 `not-applicable` `hmr/watch.spec.ts`
+  cases, each with its reason, 9 `hmr/tests/watch.spec.ts` helper rows, each naming the fake service
+  or the Python case, and `hmr/src/index.ts:Hmr._watch` `adapted` to `pycordis.hmr._service._Watch`.
+  `hmr-watch` is now named only by the adapted row
+
+Three files that the **Files** line did not list carry part of the increment: `hmr/_modules.py`
+(the retry rule joins the other module-path rules), `tests/fs_fakes.py` (the in-test service that
+increment 5 needs first), and `docs/architecture.md` (the `hmr-watch` row).
+
+**Tests**: `tests/test_hmr_watch.py` — 14 cases from 10 test functions. Only the two cases that use
+the `watchdog` provider and the case for the default scope (the module graph reads the working
+directory, which takes 0.16 seconds in a full run) are marked `slow`. Each case writes its module
+files with the `plugins` fixture of `tests/hmr_fixtures.py`, which gives a fresh directory on
+`sys.path` and sets `sys.dont_write_bytecode`: without that, a saved file with the same size and the
+same modification second as the file before it is read from the old bytecode, and the case sees no
+reload. The `plugins` fixture gives a resolved path, so the path of a reported change equals the
+path that `Hmr` computes for the module file. The on-disk case mounts `FsService` with the
+`WatchdogProvider` provider of `pycordis.fs.watchdog`, waits 0.5 seconds before it saves the file, so
+the provider's first poll reports no older file, and then runs `pump`, which serves the scheduler and
+advances the manual clock until the read of the component gives the new value. Each case ends its own
+root context, and an autouse fixture ends the contexts that a case left and asserts with
+`no_hmr_is_taken` that no `Hmr` instance stays active in the process, so case order does not matter.
+The real-clock case makes its own `ThreadingClock` and closes it after the root context is ended: the
+thread of that clock lives with the name `pycordis-clock` until it is closed, and the clock case
+`test_a_closed_threading_clock_stops_its_thread_and_rejects_new_calls` of `tests/test_timer.py` fails
+when a thread of that name is left in the process.
+
+| Case | Upstream case |
+|---|---|
+| `test_the_watch_covers_the_scope_directories_with_the_configured_filter` (4 cases: two scope directories, no scope, empty `files`, `enabled` off) | `hmr/watch.spec.ts::Hmr with fs::watches \`files\` in \`base\``, `…::base::defaults to the working directory without a context directory`, `…::does not watch with empty \`files\`` |
+| `test_the_changes_of_one_debounce_window_reload_in_one_transaction` | `…::reconciles the changes of one debounce window in one transaction` |
+| `test_a_failed_batch_retries_its_paths_with_the_next_one` (2 cases: the change is reported as files, or as the directory above them) | `…::retries the changes of a failed batch with the next one` |
+| `test_a_change_of_a_host_module_only_reports_the_change` | `…::only reports a change to a host module` |
+| `test_a_file_change_on_disk_reloads_the_component` | `…::reloads a component when its file changes on disk` |
+| `test_the_watch_reloads_with_a_real_clock` | none — see below |
+
+`test_the_watch_reloads_with_a_real_clock` has no `upstream` marker, because it ports no upstream
+result: upstream waits for a poll of `fs.watch`, which `pycordis.fs.watchdog` does not have. The case runs the provider, the clock of the `timer` service, and
+a loop that serves the scheduler, and waits for the read of the component to give the new value. The
+helper `serve(root, seconds, until=…)` serves until a condition holds, because the end of a root
+context whose provider runs a worker thread finishes on work that thread submits.
+
+Five test functions have no upstream case: `test_the_watch_loads_when_both_services_exist` (no service, no
+watch, and the load reported as failed), `test_a_transaction_that_rejects_keeps_its_whole_batch`,
+`test_a_window_that_opens_while_a_transaction_runs_waits_for_it`,
+`test_the_watch_ends_with_the_service` (a window that is open when the fiber of `Hmr` ends does not
+reload, and a later report starts none), and the real-clock case above.
+
+Each rule of "Hmr watch (Decisions 5, 7)" fails a case when it is removed, except one: the `_flush`
+return for a window that holds no path. Removing the `files` test from the `enabled` gate fails the
+empty-`files` case, and removing the `enabled` test fails the `enabled`-off case; arming the debounce
+only for the first change of a window fails the batch case, which reports a second change inside the
+window; matching a retry path by equality only fails the directory case of the retry test; a debounce
+timer that the fiber of `Hmr` does not own fails the case of the end of the service; asking `fs.watch`
+without `files` fails 3 cases; dropping the `retry_paths` call fails the retry case; not keeping the
+batch when `reconcile` rejects fails the rejection case; and letting a flush start without waiting
+for the flush before it fails the waiting case.
+
+**Deviations**:
+
+- The scope path is used as written, not resolved: `pycordis.hmr` does not import `pycordis.fs`, and
+  the `fs` service resolves names through its providers (Decision 5). `pycordis.hmr` imports
+  `pycordis.fs` for types only, as "Implementation References" states, checked by
+  `tests/test_architecture.py`.
+- The scope path must be the path part of a mounted provider. When no provider covers it, the watch
+  load fails with `FsError` `NoProvider`, and `Hmr` runs on with no watch. The behaviour comes from
+  the `fs` service, not from the watch, and is not covered by a case here: upstream has no provider
+  roots of its own to compare with.
+- `_Watch` is a class loaded as the component `hmr.watch`, and its name is registered with
+  `register_component`. The plan named no component; the design section describes "a named load", and
+  a component makes the watch an ordinary part of `Hmr`, whose effects end with `Hmr`.
+- `files` reaches the `fs` service as `WatchOptions.filter` on each watch, so every report that
+  arrives already matches, and the watch state runs no second filter. Upstream checks the changed path
+  with `files` in the component as well, because its watch is shared and reports every event.
+- The debounce timer is made once, from the `timer` service API, in the fiber that the `timer` service
+  gives, as "Watch semantics to keep" requires.
+- The upstream case `…::retries the changes of a failed batch with a batch queued behind it` has no
+  Python form. It starts its second `reconcile` from a module top level `await`, which module
+  evaluation in Python has none of, and `Hmr.reconcile` rejects a call from a fiber of a running
+  transaction, so a second call cannot run beside the first. Two cases give the rule in Python form:
+  `test_a_window_that_opens_while_a_transaction_runs_waits_for_it` (a window that opens while a
+  transaction runs flushes after that transaction, which the test holds open in the unload hook of a
+  component), and `test_a_transaction_that_rejects_keeps_its_whole_batch` (upstream's rejection comes
+  from its fake service having no provider for the path, which the `fs` service here answers at the
+  start of the watch; the case makes `reconcile` reject instead, through the queued errors of the test
+  helper).
+- A case whose provider stops a worker thread on that thread ends its root context only when the
+  scheduler serves the rest of that end. The two cases that use the real provider therefore finish with
+  `serve(root, 0.2)`; without it, the `Hmr` slot of the process stays taken for a short time.
+- One warning names a host-module change (`skipped changes, which apply after a restart:` then the
+  module, `host module`, and its reason), one names skipped modules, and one names an unload failure.
+  Upstream text is kept where upstream has it.
+- The `base` pair (`watchBase`, `watchPath`), the `node_modules` default, the `package.json` manifest
+  watch, the `package.json` shadowing case, and the `path.resolve` and `URL` forms of `base` are
+  `not-applicable`, each with a note in `conformance/ledger.toml`. The nine rows of
+  `hmr/tests/watch.spec.ts` are the upstream test helpers; the note on each names the fake service in
+  `tests/fs_fakes.py` or the Python case.
+- Upstream names the disk case in its `hmr.spec.ts` form too; the ledger row is
+  `hmr/watch.spec.ts::Hmr with fs::reloads a component when its file changes on disk`, and the case
+  uses that marker.
+- A host with live events drives its own scheduler, so nothing here can run the debounce for it: the
+  scheduler serves the report of the provider, the send of the debounce, and the flush. The case
+  `test_the_watch_reloads_with_a_real_clock` and the second session of **Manual validation** give that
+  shape: `FsService` with a `WatchdogProvider` for the scope directory, `ThreadingClock` as the root
+  `CLOCK` (the clock the `timer` service builds its debounce timer on), and
+  `root.scheduler.serve(...)` in the host loop. A host that serves no scheduler gets no reload, because
+  both the report and the send of the debounce reach the context as work for the owner thread.
+
+**Manual validation**:
+
+```bash
+uv run pytest tests/test_hmr_watch.py tests/test_hmr_reconcile.py tests/test_conformance.py -q
+uv run pytest tests/test_hmr_watch.py -q -p no:randomly
+```
+
+Watch with the fake service and a manual clock. Save this as `m1.py`, then run `uv run python
+m1.py`: the last line prints `new`, which is the value the reloaded module gives.
+`sys.dont_write_bytecode` matters: the two files have the same size, so a saved `.pyc` file would
+otherwise be read instead of the new source.
+
+```python
+import importlib, logging, pathlib, sys, tempfile
+
+sys.dont_write_bytecode = True
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+sys.path.insert(0, "tests")
+from fs_fakes import FakeFs
+
+from pycordis import Context, ImmediateScheduler
+from pycordis.hmr import Hmr, HmrConfig, WatchConfig
+from pycordis.timer import CLOCK, ManualClock, TimerService
+
+SRC = """MARK = {marker!r}
+
+
+def apply(ctx, config=None):
+    ctx.on("hmr-manual/check", lambda: MARK)
+"""
+
+d = pathlib.Path(tempfile.mkdtemp()).resolve()
+sys.path.insert(0, str(d))
+(d / "manual_mod.py").write_text(SRC.format(marker="old"), "utf-8")
+
+root = Context(ImmediateScheduler())
+clock = ManualClock()
+root.provide(CLOCK, clock)
+root.use(TimerService)
+root.use(FakeFs)
+watch = WatchConfig(enabled=True, files=("*.py",))
+root.use(Hmr, HmrConfig(scope=(str(d),), watch=watch))
+root.use(importlib.import_module("manual_mod").apply)
+print("before:", root.bail("hmr-manual/check"))
+print("watches:", [(w.path, w.options.filter) for w in root["fs"].watches])
+(d / "manual_mod.py").write_text(SRC.format(marker="new"), "utf-8")
+root["fs"].change(str(d / "manual_mod.py"))
+clock.advance(0.1)
+print("after:", root.bail("hmr-manual/check"))
+root.fiber.dispose()
+```
+
+The log shows `watching ['*.py'] in <dir>` when the watch loads and `reload component at manual_mod`
+when the flush reloads it. The line `reload component at manual_mod` also comes once at the start,
+when `Hmr` first reads the module. `change detected at <path>` is the debug line for the report.
+
+The real event source, with a clock that waits on a thread and a host loop that serves the
+scheduler. The provider of `pycordis.fs.watchdog` needs the watchdog extra
+(`uv sync --extra watchdog`). Save this as `m2.py`, then run `uv run python m2.py`: the last line
+prints `new`. The provider thread and the timer thread give their work to the owner thread, which
+is why the loop calls `serve`. `root.use(TimerService)` is needed: with no `timer` service, the
+watch starts no timer, and its injected fiber reports the load as failed.
+
+````python
+import importlib, logging, pathlib, sys, tempfile, time
+
+sys.dont_write_bytecode = True
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+from pycordis import Context, ImmediateScheduler
+from pycordis.fs import FsService
+from pycordis.fs.watchdog import WatchdogConfig, WatchdogProvider
+from pycordis.hmr import Hmr, HmrConfig, WatchConfig
+from pycordis.timer import CLOCK, ThreadingClock, TimerService
+
+SRC = """MARK = {marker!r}
+
+
+def apply(ctx, config=None):
+    ctx.on("hmr-live/check", lambda: MARK)
+"""
+
+d = pathlib.Path(tempfile.mkdtemp()).resolve()
+sys.path.insert(0, str(d))
+(d / "live_pkg").mkdir()
+(d / "live_pkg" / "__init__.py").write_text(SRC.format(marker="old"), "utf-8")
+(d / "live_pkg" / "impl.py").write_text("from . import MARK\n", "utf-8")
+
+root = Context(ImmediateScheduler())
+clock = ThreadingClock(root.scheduler)
+root.provide(CLOCK, clock)
+root.use(TimerService)
+root.use(FsService)
+WatchdogProvider(root, WatchdogConfig(mount=str(d)))
+root.use(Hmr, HmrConfig(scope=(str(d),), watch=WatchConfig(enabled=True, files=("*",))))
+root.use(importlib.import_module("live_pkg").apply)
+
+
+def wait(seconds: float, condition=lambda: False) -> None:
+    """Serve the scheduler until `condition` holds or `seconds` pass."""
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        try:
+            root.scheduler.serve(lambda: False, timeout=0.1)
+        except TimeoutError:
+            pass
+
+
+print("before:", root.bail("hmr-live/check"))
+wait(0.6)  # the first poll of the provider reports no file written before it
+(d / "live_pkg" / "__init__.py").write_text(SRC.format(marker="new"), "utf-8")
+wait(5.0, lambda: root.bail("hmr-live/check") == "new")
+print("after:", root.bail("hmr-live/check"))
+root.fiber.dispose()
+clock.close()  # the code that made the clock closes it, after the context is ended
+````
+
+The log shows `watching ['*'] in <dir>` for the watch of the scope directory and
+`reload component at live_pkg` for the reload. The same path with a manual clock runs in the suite,
+so the two logs can be compared line by line:
+
+```bash
+uv run pytest tests/test_hmr_watch.py::test_a_file_change_on_disk_reloads_the_component -q -s -o log_cli=true -o log_cli_level=DEBUG
+```
+
+The log shows `watching ...`, then `change detected at <dir>/<name>.py`, then
+`reload component at <name>`.
+
+The three failure paths need no session of their own, because a case covers each of them: no service
+(`test_the_watch_loads_when_both_services_exist`), an invalid new file
+(`test_a_failed_batch_retries_its_paths_with_the_next_one`), and a host module
+(`test_a_change_of_a_host_module_only_reports_the_change`).
 
 ### Increment 6: Cross-cutting docs and close-out
 
