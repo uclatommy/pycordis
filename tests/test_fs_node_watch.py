@@ -59,6 +59,14 @@ The observer of macOS reports a change about one second after it happens, and
 the first report of a fresh watch waits for the whole schedule to finish.
 """
 
+RETOUCH_SECONDS = 2.0
+"""The time a test waits for a report before it changes the file again.
+
+The observer of Windows can miss a change that lands before it starts to read
+the directory, and a second change after that is seen. The wait is longer than
+the delay of the observer of macOS, so a slow report does not give a second one.
+"""
+
 SETTLE_SECONDS = 0.3
 """The time a test waits before it states that a change reported nothing."""
 
@@ -98,19 +106,34 @@ class _Harness:
         self.fs = service
         self.watches: list[Watcher] = []
         self.reported: dict[Watcher, list[str]] = {}
+        # The file that the next wait for a report changes again when no report
+        # arrives, as a real change of a watched file would repeat.
+        self._retouch: str | None = None
 
     def watch(
         self,
         path: Path | str,
         *,
         filter: Sequence[str] | Callable[[str, bool], bool] | None = None,
+        wait_ready: bool = True,
     ) -> tuple[Watcher, list[str]]:
-        """Start one watch and collect the paths it reports."""
+        """Start one watch and collect the paths it reports.
+
+        The call returns when the provider reports `ready`: the operating
+        system watch covers the path from then on, and a change that a test
+        makes after the call is a change that the observer can see. A test of a
+        provider failure passes `wait_ready=False`, because the failure is what
+        it waits for.
+        """
         watcher = self.fs.watch(os.fspath(path), filter=filter)
         changes: list[str] = []
         watcher.on("change", changes.append)
         self.watches.append(watcher)
         self.reported[watcher] = changes
+        if wait_ready:
+            ready: list[bool] = []
+            watcher.on("ready", lambda: ready.append(True))
+            self.wait_for(lambda: bool(ready))
         if self.warmup > 0:
             # An observer that watches the entries of a directory gives the
             # directory its first look when the watch starts, and reports what
@@ -120,10 +143,8 @@ class _Harness:
             self.settle(self.warmup)
         return watcher, changes
 
-    def wait_for(
-        self, condition: Callable[[], bool], timeout: float = WAIT_SECONDS
-    ) -> None:
-        """Run the scheduler until `condition` holds, or fail the test."""
+    def poll(self, condition: Callable[[], bool], timeout: float) -> bool:
+        """Run the scheduler until `condition` holds or `timeout` passes."""
         deadline = time.monotonic() + timeout
         while True:
             try:
@@ -131,13 +152,33 @@ class _Harness:
             except TimeoutError:
                 pass
             if condition():
-                return
+                return True
+            if time.monotonic() >= deadline:
+                return False
+
+    def wait_for(
+        self, condition: Callable[[], bool], timeout: float = WAIT_SECONDS
+    ) -> None:
+        """Run the scheduler until `condition` holds, or fail the test."""
+        if not self.poll(condition, timeout):
+            pytest.fail(f"condition was not met within {timeout} seconds")
+
+    def wait_for_change(
+        self, changes: list[str], timeout: float = WAIT_SECONDS, *, retouch: bool = True
+    ) -> str:
+        """Wait for one report, and return the path it named.
+
+        While no report arrives, the wait changes the file that the test last
+        made or changed once more every `RETOUCH_SECONDS`, with a size that is
+        new each time. A test that counts reports passes `retouch=False`.
+        """
+        deadline = time.monotonic() + timeout
+        while not self.poll(lambda: bool(changes), min(RETOUCH_SECONDS, timeout)):
             if time.monotonic() >= deadline:
                 pytest.fail(f"condition was not met within {timeout} seconds")
-
-    def wait_for_change(self, changes: list[str], timeout: float = WAIT_SECONDS) -> str:
-        """Wait for one report, and return the path it named."""
-        self.wait_for(lambda: bool(changes), timeout)
+            if retouch and self._retouch and os.path.exists(self._retouch):
+                self.touch(self._retouch)
+        self._retouch = None
         return changes[0]
 
     def settle(self, seconds: float = SETTLE_SECONDS) -> None:
@@ -182,10 +223,12 @@ class _Harness:
         path = self.dir / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
+        self._retouch = os.fspath(path)
         return os.fspath(path)
 
     def touch(self, path: str) -> None:
         """Change the content of one file."""
+        self._retouch = path
         Path(path).write_text(
             Path(path).read_text(encoding="utf-8") + "b", encoding="utf-8"
         )
@@ -297,7 +340,7 @@ def test_a_watch_of_a_file_that_does_not_exist_yet_reports_when_it_appears(
 
 def test_the_provider_reports_ready_once(harness: _Harness) -> None:
     """The platform watch covers the path, so the watch reports ready once."""
-    watcher, _ = harness.watch(harness.dir)
+    watcher, _ = harness.watch(harness.dir, wait_ready=False)
     ready: list[bool] = []
     watcher.on("ready", lambda: ready.append(True))
 
@@ -317,7 +360,7 @@ def test_a_schedule_failure_reaches_the_error_listeners(harness: _Harness) -> No
     # The schedule runs on the worker thread after the watch is queued, so the
     # patch covers the worker's schedule step.
     with patch.object(Observer, "schedule", side_effect=ValueError("boom")):
-        watcher, _ = harness.watch(harness.dir)
+        watcher, _ = harness.watch(harness.dir, wait_ready=False)
         watcher.on("error", errors.append)
         harness.wait_for(lambda: bool(errors))
 
@@ -335,7 +378,7 @@ def test_an_observer_that_does_not_start_fails_the_watch_and_ends_the_worker(
     errors: list[BaseException] = []
 
     with patch.object(Observer, "start", side_effect=OSError("no observer")):
-        watcher, _ = harness.watch(harness.dir)
+        watcher, _ = harness.watch(harness.dir, wait_ready=False)
         watcher.on("error", errors.append)
         harness.wait_for(lambda: bool(errors))
         ended = watcher.dispose()
@@ -354,6 +397,7 @@ def test_several_reports_of_one_file_cause_one_change(harness: _Harness) -> None
 
     harness.touch(file_path)
     harness.touch(file_path)
+    harness.wait_for_change(changes, retouch=False)
     harness.settle()
 
     assert len(changes) == 1
@@ -1121,7 +1165,7 @@ def test_a_failure_of_one_directory_of_the_plan_takes_the_kept_ones_off(
     try:
         harness.make("pkg/deeper/a.md")
         errors: list[BaseException] = []
-        watcher, _ = harness.watch(harness.dir, filter=_PLAN_FILTER)
+        watcher, _ = harness.watch(harness.dir, filter=_PLAN_FILTER, wait_ready=False)
         watcher.on("error", errors.append)
 
         harness.wait_for(lambda: bool(errors))

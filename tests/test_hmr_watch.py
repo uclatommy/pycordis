@@ -105,6 +105,9 @@ def gated_source(marker: str, key: str) -> str:
     )
 
 
+END_SECONDS = 5.0
+"""The time the fixture that ends the roots waits for the `Hmr` slot, in seconds."""
+
 _roots: list[Context] = []
 """The root contexts that the tests of this file started."""
 
@@ -122,17 +125,13 @@ def no_hmr_is_taken() -> bool:
     watch off, and ends it again.
     """
     check = Context(ImmediateScheduler())
-    try:
-        fiber = check.use(
-            Hmr, HmrConfig(scope=(CHECK_SCOPE,), watch=WatchConfig(enabled=False))
-        )
-        # A taken `Hmr` reports its error in the load of the effect, which the end
-        # of the fiber reaches, so the end is part of the check.
-        fiber.dispose()
-    except CordisError:
-        check.fiber.dispose()
-        return False
-    return True
+    fiber = check.use(
+        Hmr, HmrConfig(scope=(CHECK_SCOPE,), watch=WatchConfig(enabled=False))
+    )
+    # A taken `Hmr` does not raise: its fiber fails and records the error.
+    taken = fiber.error is not None
+    check.fiber.dispose()
+    return not taken
 
 
 @pytest.fixture(autouse=True)
@@ -141,12 +140,23 @@ def leave_no_hmr() -> Iterator[None]:
 
     A test that fails before its last line leaves the one active `Hmr` of the process
     taken, so every later test of the file fails for that reason. This fixture ends the
-    contexts that the tests left, after each test.
+    contexts that the tests left, after each test. The end of a context that has a real
+    provider finishes when its scheduler serves the work of the provider thread, so the
+    fixture serves each scheduler until the slot is free, or fails after `END_SECONDS`.
     """
     yield
-    while _roots:
-        _roots.pop().fiber.dispose()
-    assert no_hmr_is_taken(), "a test of this file left this process with a taken HMR"
+    left = list(_roots)
+    _roots.clear()
+    for context in left:
+        context.fiber.dispose()
+    deadline = time.monotonic() + END_SECONDS
+    while not no_hmr_is_taken():
+        assert time.monotonic() < deadline, (
+            "a test of this file left this process with a taken HMR"
+        )
+        for context in left:
+            with contextlib.suppress(TimeoutError):
+                context.scheduler.serve(lambda: False, timeout=0.05)
 
 
 @dataclass
@@ -201,6 +211,7 @@ def start_watch(
     """
     clock = ManualClock()
     root = Context(ImmediateScheduler())
+    _roots.append(root)
     root.provide(CLOCK, clock)
     if timer:
         root.use(TimerService)
