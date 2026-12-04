@@ -597,7 +597,7 @@ def test_a_file_change_on_disk_reloads_the_component(plugins: PluginDir) -> None
     def provide_fs(context: Context) -> None:
         """Give the context the `fs` service and a provider for its scope directory."""
         context.use(FsService)
-        WatchdogProvider(context, WatchdogConfig(mount=str(plugins.path)))
+        context.use(WatchdogProvider, WatchdogConfig(mount=str(plugins.path)))
 
     watched = start_watch(plugins, fs=None, prepare=provide_fs)
     root = watched.root
@@ -636,7 +636,7 @@ def test_the_watch_reloads_with_a_real_clock(
     root.provide(CLOCK, clock)
     root.use(TimerService)
     root.use(FsService)
-    WatchdogProvider(root, WatchdogConfig(mount=str(plugins.path)))
+    root.use(WatchdogProvider, WatchdogConfig(mount=str(plugins.path)))
     watch = WatchConfig(enabled=True, debounce=0.05)
     root.use(Hmr, HmrConfig(scope=(str(plugins.path),), watch=watch))
     _roots.append(root)

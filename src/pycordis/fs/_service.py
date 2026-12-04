@@ -40,7 +40,9 @@ class FsProvider(Protocol):
         The provider reports the first `ready` when the initial scan of the
         location is done, and reports a `change` for every file that is
         modified, replaced, or deleted at or below the location. It reports
-        nothing after the disposer runs.
+        nothing after the disposer runs. When this method raises, or returns
+        a value that is not callable, the service closes the sink of the call
+        and does not connect the provider.
 
         Args:
             sink: The event entry point of this connection. It is closed
@@ -49,9 +51,10 @@ class FsProvider(Protocol):
             options: The options of the watch, including the filter.
 
         Returns:
-            A function that stops serving the watch. It may return a
-            `Deferred` that completes when the provider has finished releasing
-            the watch.
+            A function that stops serving the watch. It is required, also for
+            a provider that has nothing to release: that provider returns a
+            function that does nothing. The function may return a `Deferred`
+            that completes when the provider has finished releasing the watch.
         """
         ...
 
@@ -73,14 +76,19 @@ class BaseProvider:
     """A provider component that mounts itself at `config.mount`.
 
     Subclass it, implement `watch`, and load the class as a component. The
-    mount is an effect of the provider's fiber: it ends, and the watches on it
-    move to another provider, when the fiber unloads.
+    provider mounts when its fiber has run the constructor, so a subclass
+    constructor can set its state after `super().__init__()`, and the
+    provider is complete before the service calls `watch`. A subclass that
+    defines `cordis_init` calls `super().cordis_init()`, and the mount is the
+    last step of its own load. The mount is an effect of the provider's fiber:
+    it ends, and the watches on it move to another provider, when the fiber
+    unloads.
 
     Examples:
         ```python
         >>> class Notes(BaseProvider):
         ...     def watch(self, sink, path, options):
-        ...         return None
+        ...         return lambda: None
         >>> fiber = ctx.use(Notes, ProviderConfig(mount="/notes"))
         ```
 
@@ -91,14 +99,28 @@ class BaseProvider:
     inject = ["fs"]
 
     def __init__(self, ctx: "Context", config: ProviderConfig) -> None:
-        """Mount the provider at `config.mount`.
+        """Keep the context and the mount point; the mount follows in `cordis_init`.
 
         Args:
             ctx: The context of the provider's fiber.
             config: The config that names the mount point.
         """
         self.ctx = ctx
-        ctx["fs"].mount(config.mount, self)
+        self._mount_point = config.mount
+
+    def cordis_init(self) -> None:
+        """Mount the provider at the mount point of its config.
+
+        The fiber calls this method after the constructor of the whole class
+        has returned. It returns `None`: the mount is an effect of the fiber,
+        and a returned handle would be a second disposer of the same mount.
+
+        Raises:
+            FsError: With the code `InvalidPath` if the mount point is not an
+                absolute path.
+            CordisError: If a provider is already mounted at the mount point.
+        """
+        self.ctx["fs"].mount(self._mount_point, self)
 
 
 @dataclass(slots=True)
@@ -127,7 +149,8 @@ class _Connection:
         mount: The mount that the connection serves the watch through.
         sink: The event entry point given to the provider, closed before the
             disposer runs.
-        disposer: The release function that the provider returned.
+        disposer: The release function that the provider returned. It is
+            always callable: `_connect` records no other result.
     """
 
     mount: _Mount
@@ -291,7 +314,10 @@ class FsService(Service):
             FsError: With the code `NoProvider` if no mount contains the path,
                 or `NotSupported` if the provider at the path has no `watch`
                 method.
-            TypeError: If the provider rejects the filter.
+            TypeError: If the provider rejects the filter, or its `watch`
+                method returns a value that is not callable. The provider is
+                not connected in either case, and none of its events reach a
+                listener.
         """
         resolved = self.resolve(path)
         mount = self._route(resolved)
@@ -329,7 +355,12 @@ class FsService(Service):
         return mount
 
     def _connect(self, watcher: Watcher, mount: _Mount) -> None:
-        """Start one connection, and record it as the watch's current one."""
+        """Start one connection, and record it as the watch's current one.
+
+        A connection is recorded only with a callable disposer. When the
+        provider raises or returns another value, the sink is closed, so no
+        event of that call reaches a listener, and the error crosses the call.
+        """
         provider_watch = getattr(mount.provider, "watch", None)
         if provider_watch is None:
             raise FsError(
@@ -338,9 +369,17 @@ class FsService(Service):
                 f"the provider mounted at {mount.prefix} does not support watch()",
             )
         sink = WatchSink(self._scheduler, watcher)
-        disposer = provider_watch(sink, watcher.path, watcher.options)
-        if disposer is not None and not callable(disposer):
-            raise TypeError("the provider watch method must return a disposer or None")
+        try:
+            disposer = provider_watch(sink, watcher.path, watcher.options)
+            if not callable(disposer):
+                raise TypeError(
+                    "the provider watch method must return a function that "
+                    f"disposes the watch, not {type(disposer).__name__}"
+                )
+        except BaseException:
+            # No connection is recorded, so nothing else can close the sink.
+            sink._close()
+            raise
         self._watchers[watcher] = _Connection(mount, sink, disposer)
 
     def _disconnect(self, connection: _Connection) -> Deferred[None] | None:

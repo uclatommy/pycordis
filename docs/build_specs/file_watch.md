@@ -1251,7 +1251,50 @@ fail with `TypeError: 'NoneType' object is not callable`
 `cordis_init` calls `super().cordis_init()`, and return a real disposer in the example), and
 `FsService.watch` docstrings; the "write a provider" part of the user guide
 
-**Status**: ⏳ Planned
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `src/pycordis/fs/_service.py` — `BaseProvider.__init__` keeps the context and the mount point, and
+  `BaseProvider.cordis_init` (returns `None`) mounts; `FsService._connect` calls the provider, checks
+  that the result is callable, and only then records the connection; on a non-callable result or an
+  exception it closes the sink and raises; `_Connection.disposer` is always callable
+- `src/pycordis/fs/watchdog.py` — the `WatchdogProvider.__init__` docstring and a comment state that the
+  mount follows the constructor; no other code changes
+- `docs/user_guide.md` — the provider paragraph states the mount order, the `super().cordis_init()`
+  rule, and the required disposer
+- `tests/test_fs_node_watch.py`, `tests/test_hmr_watch.py` — a provider loads through `use`, so its
+  mount runs; the harness no longer calls the constructor
+
+**Tests**:
+
+- `uv run pytest tests/test_fs.py tests/test_fs_node_watch.py tests/test_fs_threading.py
+  tests/test_conformance.py tests/test_inventory.py tests/test_docstrings.py tests/test_hmr_watch.py`:
+  323 passed; `ruff check` and `ruff format --check` are clean
+- `tests/test_fs.py` — `test_a_provider_component_is_complete_when_the_mount_moves_a_live_watch` (4
+  cases: state set in the constructor or in `cordis_init`; a live watch that moves from an outer
+  provider or resumes after the outer provider unloaded),
+  `test_a_connection_without_a_disposer_is_not_recorded_and_its_sink_is_closed` (3 cases: `None`, a
+  non-callable value, an exception; an event that the provider queued reaches no listener), and
+  `test_a_watch_call_fails_when_the_provider_returns_no_disposer` (2 cases), and
+  `test_a_provider_component_with_a_bad_mount_fails_its_fiber` (2 cases: a relative mount and a mount
+  that is taken fail the fiber, as the constructor mount did)
+- `tests/test_fs_node_watch.py` — `test_a_provider_that_loads_after_a_watch_serves_it_complete` moves a
+  live watch to a real `WatchdogProvider` and waits for its report
+- Against the old `_service.py`, 10 of the new cases fail: the mount cases with `AttributeError`, the
+  disposer cases with an event that reaches the listener or with `DID NOT RAISE TypeError`, and the
+  real-provider case with a timeout
+
+**Deviations**:
+
+- `_connect` also closes the sink when `provider.watch` raises, not only when it returns a value that is
+  not callable: the unrecorded connection has no other owner for the sink (a sibling of the same
+  invariant)
+- `watchdog.py` changes only a docstring and a comment (the plan said about 10 lines): the constructor
+  needs no reorder, because the mount now follows it
+- The harness and the two `Hmr` tests that built `WatchdogProvider` by hand now load it with `use`
+  (needed by the new mount order); `test_an_observer_whose_watch_shape_pycordis_does_not_know_is_refused`
+  still calls the constructor, because it tests the constructor
 
 ### Increment 10: Strategy classes
 

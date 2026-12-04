@@ -578,9 +578,17 @@ clock.advance(0.2)
 root.fiber.dispose()
 ```
 
-A provider component can mount itself: subclass
-`pycordis.fs.BaseProvider` (it injects `fs`), and call `mount` with the prefix from the
-component's config. `ProviderConfig` gives the config with the `mount` field.
+A provider component can mount itself: subclass `pycordis.fs.BaseProvider` (it injects
+`fs`) and implement `watch(sink, path, options)`. `ProviderConfig` gives the config with the
+`mount` field. The provider mounts after the constructor of the whole class has returned,
+so a subclass constructor sets its state after `super().__init__()` and `watch` finds that
+state. A subclass that defines `cordis_init` calls `super().cordis_init()`; the mount is the
+last step of its own load.
+
+`watch` returns a function that ends the watch. A provider that has nothing to release
+returns a function that does nothing: `None` is not valid, and the call of `FsService.watch`
+raises `TypeError`. The function can return a `Deferred` that completes when the provider has
+released the watch.
 
 ## Reload modules
 

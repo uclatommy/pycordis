@@ -666,7 +666,7 @@ class WatchdogProvider(BaseProvider):
     """
 
     def __init__(self, ctx: "Context", config: WatchdogConfig | None = None) -> None:
-        """Create the provider and mount it at `config.mount`.
+        """Create the provider; it mounts at `config.mount` when its fiber loads.
 
         Args:
             ctx: The context of the provider's fiber, given by the loader.
@@ -684,8 +684,7 @@ class WatchdogProvider(BaseProvider):
             mount = os.path.abspath(os.sep)
         super().__init__(ctx, ProviderConfig(mount=mount))
         # The observer decides how the provider schedules a directory, so the
-        # choice is made once here and each request that arrives no later than
-        # the first watch is served by that one plan.
+        # choice is made once here, before the mount sends the first watch.
         self._directory_watch = _watches_one_directory(Observer)
         self._lock = threading.Lock()
         self._runner: _Runner | None = None

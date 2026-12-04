@@ -272,6 +272,119 @@ def test_a_component_can_mount_itself_with_a_config(root: Context) -> None:
     assert [call.stopped for call in fake.calls] == [True, True]
 
 
+@pytest.mark.parametrize("style", ["constructor", "cordis_init"])
+@pytest.mark.parametrize(("outer_mount", "unload_outer"), [(ROOT, False), (DATA, True)])
+def test_a_provider_component_is_complete_when_the_mount_moves_a_live_watch(
+    root: Context, style: str, outer_mount: str, unload_outer: bool
+) -> None:
+    """The mount ends the load, so `watch` finds the state of the subclass."""
+    root.use(FsService)
+    fs = _fs(root)
+    fake = FakeProvider()
+
+    class Provider(BaseProvider):
+        def __init__(self, ctx, config):  # type: ignore[no-untyped-def]
+            super().__init__(ctx, config)
+            if style == "constructor":
+                self.serving = fake
+
+        def cordis_init(self) -> None:
+            if style == "cordis_init":
+                self.serving = fake
+            super().cordis_init()
+
+        def watch(self, sink, path, options):  # type: ignore[no-untyped-def]
+            return self.serving.watch(sink, path, options)
+
+    outer = root.inject(
+        ["fs"], lambda ctx: ctx["fs"].mount(outer_mount, FakeProvider())
+    )
+    watcher = fs.watch(FILE)
+    errors: list[BaseException] = []
+    changes: list[str] = []
+    watcher.on("error", errors.append)
+    watcher.on("change", changes.append)
+    if unload_outer:
+        outer.dispose()  # The watch waits without a provider.
+
+    root.use(Provider, ProviderConfig(mount=DATA))
+
+    assert errors == []
+    assert [call.path for call in fake.calls] == [FILE]
+    fake.calls[0].sink.change(FILE)
+    assert changes == [FILE]
+
+
+@pytest.mark.parametrize(
+    ("mount", "error_type", "text"),
+    [
+        ("data", FsError, "cannot resolve the relative path"),
+        (DATA, CordisError, "a provider is already mounted at"),
+    ],
+    ids=["relative", "taken"],
+)
+def test_a_provider_component_with_a_bad_mount_fails_its_fiber(
+    root: Context, mount: str, error_type: type[Exception], text: str
+) -> None:
+    root.use(FsService)
+    _fs(root).mount(DATA, FakeProvider())
+
+    class Provider(BaseProvider):
+        def watch(self, sink, path, options):  # type: ignore[no-untyped-def]
+            return lambda: None
+
+    fiber = root.use(Provider, ProviderConfig(mount=mount))
+
+    assert isinstance(fiber.error, error_type)
+    assert text in str(fiber.error)
+
+
+@pytest.mark.parametrize("result", ["none", "not-callable", "raises"])
+def test_a_connection_without_a_disposer_is_not_recorded_and_its_sink_is_closed(
+    root: Context, result: str
+) -> None:
+    """A provider call without a callable disposer is not kept, and its sink closes."""
+    root.use(FsService)
+    fs = _fs(root)
+    fs.mount(ROOT, FakeProvider())
+    watcher = fs.watch(FILE)
+    errors: list[BaseException] = []
+    changes: list[str] = []
+    watcher.on("error", errors.append)
+    watcher.on("change", changes.append)
+
+    class Faulty:
+        def watch(self, sink, path, options):  # type: ignore[no-untyped-def]
+            sink.change(path)  # Queued before the service sees the result.
+            if result == "raises":
+                raise ValueError("boom")
+            return None if result == "none" else 42
+
+    fs.mount(DATA, Faulty())  # The reroute connects the watch to the faulty provider.
+
+    assert changes == []
+    assert len(errors) == 1
+    if result == "raises":
+        assert isinstance(errors[0], ValueError)
+    else:
+        assert isinstance(errors[0], TypeError)
+        assert "function that disposes the watch" in str(errors[0])
+
+
+@pytest.mark.parametrize("returned", [None, 42])
+def test_a_watch_call_fails_when_the_provider_returns_no_disposer(
+    fs: FsService, returned: object
+) -> None:
+    class Faulty:
+        def watch(self, sink, path, options):  # type: ignore[no-untyped-def]
+            return returned
+
+    fs.mount(DATA, Faulty())
+
+    with pytest.raises(TypeError, match="function that disposes the watch"):
+        fs.watch(FILE)
+
+
 @pytest.mark.upstream(
     "fs/index.spec.ts::Fs::resolve::rejects a relative reference without `ctx.baseUrl`"
 )

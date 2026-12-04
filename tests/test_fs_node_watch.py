@@ -99,8 +99,8 @@ class _Harness:
         self.warmup = warmup
         self.root = Context(self.scheduler)
         self.root.use(FsService)
-        # The provider mounts itself at its configured mount point.
-        self.provider = provider_class(self.root, WatchdogConfig(mount=str(tmp_path)))
+        # The provider mounts itself at its configured mount point when its fiber loads.
+        self.root.use(provider_class, WatchdogConfig(mount=str(tmp_path)))
         service = self.root["fs"]
         assert isinstance(service, FsService)
         self.fs = service
@@ -302,6 +302,22 @@ def test_the_provider_starts_a_new_worker_for_a_later_generation_of_watches(
     (second_worker,) = _worker_threads()
     assert second_worker is not first_worker
     assert not first_worker.is_alive()
+
+
+def test_a_provider_that_loads_after_a_watch_serves_it_complete(
+    harness: _Harness,
+) -> None:
+    """The mount moves a live watch to a provider only after its constructor has run."""
+    target = harness.make("a.txt")
+    watcher, changes = harness.watch(target)
+    errors: list[BaseException] = []
+    watcher.on("error", errors.append)
+
+    harness.root.use(WatchdogProvider, WatchdogConfig(mount=str(harness.dir)))
+    harness.touch(target)
+    harness.wait_for_change(changes)
+
+    assert errors == []
 
 
 def test_a_ended_watch_reports_no_change(harness: _Harness) -> None:
