@@ -1,7 +1,8 @@
 # Build Spec: File Watch Service
 
-**Status**: ✅ Completed — all 6 increments are done; spec 1 of 2 (see
-[Dependencies](#dependencies)). The release level (Decision 9) is open until the release
+**Status**: ⏳ In progress — increments 1–6 are done; increment 7 fixes the failures of the
+Linux and Windows CI jobs; spec 1 of 2 (see [Dependencies](#dependencies)). The release level
+(Decision 9) is open until the release
 
 **Reference**: [#24 Add a file-watch service with the model of `@cordisjs/fs`](https://github.com/uclatommy/pycordis/issues/24)
 
@@ -419,7 +420,7 @@ change.
 - **Optional**: `watchdog`, through the extra `pycordis2[watchdog]`. Reason: native file events
   on Linux, macOS, and Windows, with no platform code in pycordis. The maintainer approved it in
   Critical Rule 2. The `dev` group also installs it.
-- **Spec 2 of 2**: the [Hmr Import Thread](../hmr_import_thread.md) spec changes
+- **Spec 2 of 2**: the [Hmr Import Thread](hmr_import_thread.md) spec changes
   `Hmr._apply`, and this spec does not touch it. The two specs can merge in either order. This
   spec goes first because the issue that asks for it has the higher priority. With
   `run_imports`, owner steps run during a transaction, so `change` events arrive while a flush
@@ -986,6 +987,61 @@ accepted. Public methods are the only entry for providers and hosts in both case
 
 - Open `docs/api/fs.md` and `docs/api/fs/watchdog.md` in the built site, and the "Watch files"
   section of the user guide
+
+### Increment 7: Cross-platform CI
+
+**Goal**: the CI jobs on Linux, Windows, and macOS pass; paths keep the case that the caller gave
+
+**Files**: `fs/_service.py` (~15), `test_fs.py` (~15), `test_fs_node_watch.py` (~60),
+`test_hmr_watch.py` (~25), `GitVersion.yml` (~5), `architecture.md` (~2)
+
+**Validation**: `uv run pytest`; then the CI jobs of the pull request on `ubuntu-latest`,
+`windows-latest`, and `macos-latest`, which are the first runs of the `inotify` and Windows
+observers
+
+**Docs**: the `resolve` docstring; the `fs-paths` row
+
+**Cause of the failures of the first CI run**:
+
+- `FsService.resolve` folded case (`os.path.normcase`), so on Windows `Watcher.path` and each
+  `change` path were lower case. The tests expected the given case, and `Hmr` compares a
+  changed path with `module.__file__` as written, so no reload matched. Invariant: folded case
+  is a comparison key only, and a path that a program or a provider sees keeps its case
+- `Harness.watch` returned before the provider finished its schedule, and a test wrote a file
+  once. A write before the OS watch exists gives no event, and the test waited 8 seconds.
+  `inotify` and the Windows observer have no history of the change; FSEvents reports a change
+  made just before its stream starts, which hid the race on macOS and left one flake there
+- `no_hmr_is_taken` expected an error that a taken `Hmr` does not raise (its fiber fails
+  and records the error), so the check always passed, and `start_watch` did not register its
+  root for the fixture that ends the roots. A failed case left the one `Hmr` slot taken and
+  failed `test_restrict` after it
+- The push run of a `feature/*` branch calculated `0.4.0-filewatch.1`, which `uv version`
+  rejects as not PEP 440. The pull-request run has the label `alpha` already
+
+**Status**: ⏳ In progress
+
+**Changed**:
+
+- `src/pycordis/fs/_service.py` — `resolve` returns the normalized path in the given case;
+  `_Mount` has a `key` of folded case that `mount` and `_match` compare
+- `tests/test_fs.py` — a case with `os.path.normcase` patched to fold case: routing is by folded
+  case, `watcher.path` and the provider path keep the given case, a second mount in another
+  case raises
+- `tests/test_fs_node_watch.py` — `Harness.watch` returns after `ready` (`wait_ready=False` for
+  the cases that wait for an error); `wait_for_change` changes the last written file again every
+  `RETOUCH_SECONDS` while no report arrives (`retouch=False` for the case that counts reports)
+- `tests/test_hmr_watch.py` — `no_hmr_is_taken` reads `fiber.error`; `start_watch` registers its
+  root; the fixture serves each scheduler until the slot is free
+- `GitVersion.yml` — the `feature` branches use the label `alpha`
+- `docs/architecture.md` — the `fs-paths` row states the case rule
+
+**Tests**:
+
+- To be filled in when the CI jobs pass
+
+**Deviations**:
+
+- To be filled in when the CI jobs pass
 
 ## Code Standards
 

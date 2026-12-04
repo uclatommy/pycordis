@@ -202,7 +202,7 @@ docs/
 
 - **Required**: none. The thread rules of `EdgeCache`, `closure`, and `accepted_modules` are
   already documented.
-- **Spec 1 of 2**: [File Watch Service](completed/file_watch.md) adds `HmrConfig.watch` and does not
+- **Spec 1 of 2**: [File Watch Service](file_watch.md) adds `HmrConfig.watch` and does not
   change `_apply`. Either order works. This spec goes second because the issue that asks for it
   has a low priority.
 
