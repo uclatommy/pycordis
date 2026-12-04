@@ -5474,7 +5474,7 @@ note = "A context has no directory to resolve against. A relative entry of `HmrC
 [items."hmr/watch.spec.ts::Hmr with fs::does not watch with empty `files`"]
 status = "ported"
 hash = "5c8f5f3db6dc1a9738cebb76d65cc028377212afabb0ded283c3c12307c009ec"
-note = "An empty `files` tuple starts no watch."
+note = "An empty `files` tuple starts no watch. With `enabled`, `Hmr` also logs a warning; see the hmr-watch divergence."
 
 [items."hmr/watch.spec.ts::Hmr with fs::only reports a change to a host module"]
 status = "ported"
