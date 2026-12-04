@@ -3,8 +3,8 @@
 import json
 import posixpath
 import re
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from typing import Self
 
 from ._watcher import WatchFilter
@@ -36,9 +36,10 @@ def compile_filter(filter: WatchFilter) -> Callable[[str, bool], bool]:
     filter of a watch this way; a watch keeps the filter as its caller gave it,
     so that each provider compiles it once, for its own watch.
 
-    A callable filter already is a predicate, and comes back unchanged. A
-    sequence of patterns follows these rules, the same for a file and for a
-    directory:
+    A callable filter is a predicate of the same shape as the result. It
+    decides one entry, and the result also asks it about each directory above
+    the entry. A sequence of patterns follows these rules, the same for a file
+    and for a directory:
 
     - A pattern selects a path that matches it as a whole. `*` matches any run
       of characters within one path segment, `?` matches one character, and
@@ -54,6 +55,9 @@ def compile_filter(filter: WatchFilter) -> Callable[[str, bool], bool]:
       directories, decides it.
     - A name that starts with a dot is kept where a pattern names the dot, so
       `**/*.py` does not select `.cache/a.py`, while `**/.*` does.
+    - An entry is kept only if each directory above it is kept. `["**/*.py",
+      "!build"]` keeps `a.py` and drops `build/a.py`, because `build` is
+      dropped.
     - A directory is kept when an including pattern after the last match can
       select that directory or something below it. That descent test lets a
       watch reach `pkg/a/b.py`, which no pattern names directly, through the
@@ -88,22 +92,47 @@ def compile_filter(filter: WatchFilter) -> Callable[[str, bool], bool]:
         True
         >>> keep("notes.md", False)  # no pattern matches
         False
+        >>> keep = compile_filter(["**/*.py", "!build"])
+        >>> keep("build/gen.py", False)  # the directory above is dropped
+        False
         ```
     """
     if callable(filter):
-        return filter
+        return _keeping_ancestors(filter)
     if isinstance(filter, str):
         raise TypeError(
             "a filter is a sequence of patterns or a callable, not a string"
         )
     rules = [_Rule.read(entry) for entry in filter]
-    for index in range(len(rules) - 1, -1, -1):
-        if not rules[index].negated:
-            break
-        # Below a trailing excluded entry no including pattern can lead, so
-        # the ancestors of an entry there need no test.
-        rules[index] = replace(rules[index], upward=False)
-    return lambda path, is_directory: _decide(rules, path, is_directory)
+    return _keeping_ancestors(
+        lambda path, is_directory: _decide(rules, path, is_directory)
+    )
+
+
+def _keeping_ancestors(
+    decide: Callable[[str, bool], bool],
+) -> Callable[[str, bool], bool]:
+    """Wrap `decide` so that it keeps a path only if it keeps each directory above it.
+
+    A provider whose observer reports every path of a tree, and does not skip a
+    rejected directory, asks about paths below that directory. This wrapper is
+    the one place that gives those paths the answer of their directory.
+    """
+
+    def keep(path: str, is_directory: bool) -> bool:
+        return all(decide(ancestor, True) for ancestor in _ancestors(path)) and decide(
+            path, is_directory
+        )
+
+    return keep
+
+
+def _ancestors(path: str) -> Iterator[str]:
+    """Give the directories above `path`, the outermost first."""
+    end = path.find("/")
+    while end > 0:
+        yield path[:end]
+        end = path.find("/", end + 1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,8 +144,6 @@ class _Rule:
     # The leading directories that every match shares, or "" when a match can
     # start anywhere below the watched directory.
     base: str
-    # Whether an ancestor of an entry can bring the entry under this rule.
-    upward: bool = True
 
     @classmethod
     def read(cls, entry: object) -> Self:
@@ -163,9 +190,7 @@ def _last_match(rules: list[_Rule], path: str) -> int:
     """The index of the last rule that matches `path` or an ancestor, or -1."""
     for index in range(len(rules) - 1, -1, -1):
         rule = rules[index]
-        if rule.upward and _matches_upward(rule.match, path):
-            return index
-        if not rule.upward and rule.match(path):
+        if _matches_upward(rule.match, path):
             return index
     return -1
 

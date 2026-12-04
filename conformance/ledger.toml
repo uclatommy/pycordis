@@ -5757,7 +5757,7 @@ status = "adapted"
 target = "pycordis.fs._filter.compile_filter"
 hash = "94f1a21476ba012e97e1dab9b0f4a5e25cc0b7e78a79e0ee5f89114fe9cd40a1"
 divergence = "fs-watchdog"
-note = "A compiled filter answers for one entry name and its type, and rejects an entry that leads outside the watched directory while it compiles."
+note = "A compiled filter answers for one entry name and its type, and rejects an entry that leads outside the watched directory while it compiles. It keeps a path only if it keeps each directory above it, for a pattern filter and for a callable one (Decision 17): upstream tests the ancestors of a path only for the patterns before a trailing negation, and it never asks about a path below a rejected directory."
 
 [items."fs-node/src/watcher.ts:watchPath"]
 status = "adapted"

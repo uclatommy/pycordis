@@ -1,8 +1,8 @@
 # Build Spec: File Watch Service
 
-**Status**: ✅ Completed — all 7 increments are done, and the CI jobs on Linux, Windows, and
-macOS pass; spec 1 of 2 (see [Dependencies](#dependencies)). The release level (Decision 9) is
-open until the release
+**Status**: ⏳ In progress — increments 1–8 are done; increments 9–13 remediate the review of
+pull request #27 (five must-fix defects, seven should-fix items); spec 1 of 2 (see
+[Dependencies](#dependencies)). The release level is a patch increment (Decision 9).
 
 **Reference**: [#24 Add a file-watch service with the model of `@cordisjs/fs`](https://github.com/uclatommy/pycordis/issues/24)
 
@@ -111,7 +111,8 @@ error.
   schedules (a schedule walks directories) and never joins. The worker reports `ready` after
   the schedules of a watch return. The disposer returns a `Deferred` that the worker resolves
   after the unschedules. After the last watch, the worker stops the observer, joins it, and
-  exits before it resolves that `Deferred`.
+  exits before it resolves that `Deferred`. The provider starts no other thread of its own: the
+  `watchdog` emitter threads and the worker are all of them.
 - **Schedule strategy** (Decision 13): a directory that the filter excludes gets no OS watch.
   - An observer that watches a tree with one OS handle (`FSEventsObserver` on macOS,
     `WindowsApiObserver` on Windows) gets one recursive schedule for each watched directory,
@@ -126,20 +127,22 @@ error.
     added file.
   - The provider selects the strategy by the observer class that `watchdog` selects, not by
     `sys.platform`.
-- **Events** (Decision 10): a `FileModifiedEvent`, a `FileDeletedEvent`, or a `FileMovedEvent`
-  whose path or rename destination reaches the watched path starts one report of the path the
-  watch holds; a
-  `DirModifiedEvent` for the watched directory reaches an unfiltered watch, and a directory
-  event reaches no filtered watch, because a filter names the entries below the directory. A
-  created or closed file event, and a `watchdog` synthetic event, report nothing. The report timer holds one report per connection, so a burst of events for one
-  watch gives one `change` (see Decision 1).
+- **Events** (Decisions 10, 16, 18, 19): a `FileModifiedEvent` or a `FileDeletedEvent` of a file
+  that the watch holds, and each side of a `FileMovedEvent` that the watch holds, report the
+  path of that file (Decision 18). A directory event reports nothing, and a created or closed
+  file event, and a `watchdog` synthetic event, report nothing. A burst of events for one path
+  gives one `change` in one coalescing window, and the window of one path does not hold back
+  another path. The worker thread coalesces the reports and holds their due times in one
+  place, so the provider starts no thread for a report.
 - **Watched file**: a watched path that is not a directory, also a missing path, is watched
   through its directory, with no recursion, and only events of that path are kept. This keeps
   the watch through a replacement by rename (`keeps watching a file replaced through renames`).
 - **Filter**: for a watched directory, an event is kept when each directory between the watched
   directory and the file passes the filter as a directory, and the file passes as a file. The
-  recursive strategy needs this test; the per-directory strategy gets the same result because
-  it does not watch an excluded directory. The filter is never applied to the watched
+  predicate of `compile_filter` gives this test for every filter, a callable included
+  (Decision 17), so the provider asks it once for each event. The recursive strategy needs this
+  test; the per-directory strategy gets the same result because it does not watch an excluded
+  directory. The filter is never applied to the watched
   directory or to a watched file. A symbolic link to a directory counts as a directory, and the
   walk does not enter a directory that it already visited (same `st_dev` and `st_ino`).
 - **Errors**: an exception of `schedule` goes to `sink.error`, also for a directory that the
@@ -178,7 +181,8 @@ error.
 
 ## Decisions
 
-The maintainer accepted Decisions 1–8 and 10–13. Decision 9 is open.
+The maintainer accepted Decisions 1–19. Decisions 14–19 come from
+the review of pull request #27.
 
 1. **Scope: watch only.** Port `mount`, `resolve`, `watch`, `FsError`, and `BaseProvider`.
    Record the file operations (`read`, `write`, `access`, `rename`, `remove`, `FileRef`) as the
@@ -218,11 +222,11 @@ The maintainer accepted Decisions 1–8 and 10–13. Decision 9 is open.
    supported, and no upstream case uses them; the `fs-watchdog` row records this.
    `compile_filter` is in the standard-library part of `pycordis.fs`, so a host provider
    applies the same rules.
-9. **Release level (open).** The change adds a public module and an optional extra, and
+9. **Release level: patch.** The change adds a public module and an optional extra, and
    `HmrConfig.watch` has a default that keeps the current behavior. Nothing breaks, so the
    Versioning rule asks for a patch increment. The unreleased public graph helpers of
-   `pycordis.hmr` are also a patch change, so the next release is a patch unless the maintainer
-   selects a minor increment.
+   `pycordis.hmr` are also a patch change. The maintainer decided that this pull request
+   increments the patch version, so the release branch is `release/<next patch>`.
 10. **Modified, replaced, and deleted files.** A `change` is a modification of a file, a file
     replaced through a rename, or a deleted file. An added file is not a change: its first write
     is a modification. Linux and Windows report a move out of the watched tree as a deletion, so
@@ -244,6 +248,45 @@ The maintainer accepted Decisions 1–8 and 10–13. Decision 9 is open.
     cost is one `watchdog` emitter thread for each kept directory; the emitters share one inotify
     file descriptor. macOS and Windows watch a tree with one OS handle, so there an excluded
     directory costs no OS resource, and one recursive schedule is kept.
+14. **A provider plugin mounts after its constructor.** `BaseProvider` mounts in `cordis_init`,
+    which the fiber calls when the subclass constructor has returned. A mount moves the live
+    watches to the new provider at once, so a provider has to be complete before the mount: a
+    mount in `__init__` runs `watch` on an object whose subclass has not set its state yet. A
+    subclass that defines `cordis_init` calls `super().cordis_init()`; the docstring says so.
+    The invariant holds for every subclass, not only for `WatchdogProvider`.
+15. **`watch` returns a disposer.** The result of `FsProvider.watch` is a callable, as upstream
+    requires, and `None` is not valid. `FsService._connect` checks the result before it records
+    the connection. When the result is not callable, it closes the sink, so no event of that
+    provider reaches a listener, and raises `TypeError`. A provider that has nothing to release
+    returns a function that does nothing. `watch` itself stays optional (Decision 12). The
+    error text is pycordis text: upstream has no check.
+16. **A move reports each side that the watch holds.** A moved event reports its source path
+    when the watch keeps it, and its destination path when the watch keeps it. An atomic save
+    through a temporary file then reports the target file, and a file that moves out of the
+    watched tree on macOS reports its old path, as a deletion does on Linux and Windows.
+17. **A filter keeps a path only if it keeps each directory above it.** `compile_filter` tests
+    the ancestors of an entry for every rule, also for the negated rules at the end of the
+    list, and wraps a callable filter in the same ancestor test, so every provider gets one
+    result on every platform. Upstream skips these tests, which is safe there only because `chokidar` does not enter
+    a directory that the predicate rejects, so no caller asks about a path below it. A
+    provider whose observer reports a whole tree asks about each path. The result is the same
+    as upstream for every path that `chokidar` can ask about. Evidence: the `fs-watchdog` row
+    and a parametrized test of `compile_filter`.
+18. **A `change` names the changed file.** A watch of a directory reports the path of the
+    changed file below it, as upstream does and as the "Watch semantics" section says. A watch
+    of a file reports that file. The path keeps the form of the watch path: a watch path that
+    goes through a symbolic link reports paths through the same link, so `Watcher.path` and the
+    reports share one namespace, and `Hmr` finds the module by `module.__file__`. A change in
+    the target of a symbolic link to a directory inside the tree reports its path through that
+    link; the walk visits a target once, so there is one such path. A provider
+    coalesces by reported path: one change of one path gives one report. The report of the
+    watched path for any entry below it (the rule of increment 3) is a defect of the first
+    implementation; no decision made it.
+19. **A directory event is not a change.** An event of a directory never reports a change. A
+    created, deleted, or moved directory changes which directories the watch covers, which the
+    provider follows for its schedules (Decision 13), but it is not a change of a file. The
+    files below a new directory report on their own first write. This is the result of
+    `chokidar`, which sends no `change` for a directory.
 
 ## File Structure
 
@@ -395,6 +438,23 @@ change.
   unmarked slow tests, and the fast suite (`-m "not slow"`) stays under 30 seconds.
   `uv run python scripts/gen_ref_pages.py` and `uv run zensical build --strict` report no
   issues; add `watchdog` to the `docs` group only if the API build must import it.
+- ⏳ Review remediation (increments 8–13). Each regression case fails against the code before its
+  fix; revert the fix and run the case to confirm it:
+  - `compile_filter` keeps no path below a rejected directory, for a trailing negation and a
+    callable filter too; a property case over several filters and paths, and the cases of the
+    default `Hmr` filter
+  - A provider that sets its state after `super().__init__()` is complete when the mount moves a
+    watch to it; a `watch` that returns `None` or a non-callable value raises `TypeError` and
+    leaves no open sink; a `WatchdogProvider` that is remounted while a watch exists serves it
+  - A change names the changed file, through a symbolic link too (the watch path, and a link
+    inside the tree); a directory event, and the
+    creation or deletion of a file that the filter does not keep, report nothing; each kept side
+    of a move reports
+  - `Hmr` with the real provider and two components in one scope: one edit restarts one
+    component in one transaction, and the `__pycache__` write that the reload causes starts none
+  - `FakeFs` applies the filter and reports file paths, the rule of the real provider
+  - During a burst of reports, the provider runs no thread other than its worker and the
+    emitters
 
 ## Documentation
 
@@ -415,6 +475,11 @@ change.
   - Divergence rows: `fs-paths`, `fs-files`, `fs-watchdog`, `fs-watch-ready`,
     `fs-owner-thread`.
   - Change the `hmr-watch` row.
+- **Review remediation**: the `FsProvider.watch`, `WatchSink.change`, and `BaseProvider`
+  docstrings state the contract of Decisions 14, 15, 18, and 19; the "Watch files" section of the
+  user guide states the reported path; the `fs-watchdog` and `hmr-watch` rows are corrected
+  (increment 13); the public docstrings of `watchdog.py` say what a user needs, and `#` comments
+  hold the scheduling details.
 - **Nav**: `scripts/gen_ref_pages.py` adds the API pages and their nav entries.
 
 ## Dependencies
@@ -423,7 +488,7 @@ change.
 - **Optional**: `watchdog`, through the extra `pycordis2[watchdog]`. Reason: native file events
   on Linux, macOS, and Windows, with no platform code in pycordis. The maintainer approved it in
   Critical Rule 2. The `dev` group also installs it.
-- **Spec 2 of 2**: the [Hmr Import Thread](../hmr_import_thread.md) spec changes
+- **Spec 2 of 2**: the [Hmr Import Thread](hmr_import_thread.md) spec changes
   `Hmr._apply`, and this spec does not touch it. The two specs can merge in either order. This
   spec goes first because the issue that asks for it has the higher priority. With
   `run_imports`, owner steps run during a transaction, so `change` events arrive while a flush
@@ -669,8 +734,10 @@ the same code, because `watchdog` selects the observer, not this module)
 
 **Deviations**:
 
-- A report names the path the watch holds, not the `watchdog` event path (Decision 1); see
-  `fs-watchdog`
+- A report named the path the watch holds, not the path of the changed file, and cited
+  Decision 1, which is the scope decision. The review of pull request #27 found no decision for
+  it, and Decision 18 sets the rule that the spec already stated: a report names the changed
+  file. Increment 12 changes the provider
 - A moved event starts a report when its source or its destination reaches the watch: the macOS
   observer names the moved path as the source, and a replacing rename names a temporary path as
   the source
@@ -1080,6 +1147,257 @@ observers
   window or a looser test
 - `GitVersion.yml` is outside the file list: the push run of a `feature/*` branch gave a version
   that `uv version` rejects
+
+### Increment 8: Filter ancestor rule
+
+**Goal**: the predicate that `compile_filter` returns keeps a path only if it keeps each
+directory above it, for a pattern sequence and for a callable filter (Decision 17)
+
+**Invariant**: for every filter, `compile_filter(filter)(path, d)` is false when the same
+predicate gives false for a directory above `path`. Two code paths broke it. The shortcut that
+skips the ancestor test for a trailing negation held only because the upstream observer never
+asks about a path below a rejected directory. A callable filter came back unchanged, so the rule
+was the caller's. The observers of macOS and Windows give every event to the predicate, so the
+owner of the rule (`compile_filter`) keeps it without help from its caller or its provider.
+
+**Siblings**: `["**/*.py", "!build"]`; the default `Hmr` filter `[".", "!**/.*",
+"!**/__pycache__"]`; `[".", "!.dbg"]`; `["**", "!.dbg"]`; a callable that rejects a directory and
+keeps a file below it; any host provider that calls the public function. The ancestor test in
+`compile_filter` is the enforcement point, so it covers all of them, and `WatchdogProvider._kept`
+does not repeat it.
+
+**Files**: `fs/_filter.py` (~±25: remove the loop that sets `upward` and the field `upward`;
+wrap a callable in the ancestor test), `tests/test_fs.py` (~40), `tests/test_fs_node_watch.py`
+(~20)
+
+**Validation**: `uv run pytest tests/test_fs.py tests/test_fs_node_watch.py`; revert `_filter.py`
+and confirm that the new cases fail. The Linux jobs use the per-directory strategy and never
+reach this rule through a provider, so the `compile_filter` cases in `test_fs.py` are the ones
+that run on every platform
+
+**Docs**: the `compile_filter` docstring (a callable filter gets the ancestor test too; an
+example with a trailing negation); the ledger entry of
+`fs-node/src/watcher.ts:toPredicate`; the sentence of the `fs-watchdog` row for Decision 17
+
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `src/pycordis/fs/_filter.py` — `compile_filter` wraps the decision of a pattern sequence and a
+  callable filter in `_keeping_ancestors`, which asks the decision about each directory above the
+  path (outermost first) and then about the path; the loop that set `upward` and the field
+  `upward` are gone, so each rule matches a path or one of its ancestors; the docstring states the
+  ancestor rule for both filter forms, with a trailing-negation example
+- `docs/architecture.md` — the `fs-watchdog` row states the ancestor rule (Decision 17) and lists
+  the new tests
+- `conformance/ledger.toml` — the note of `fs-node/src/watcher.ts:toPredicate` states the rule
+
+**Tests**:
+
+- `uv run pytest tests/test_fs.py tests/test_fs_node_watch.py tests/test_conformance.py
+  tests/test_inventory.py tests/test_docstrings.py`: 291 passed; `ruff check` and
+  `ruff format --check` are clean
+- `tests/test_fs.py` — 12 new cases of `test_the_compiled_filter_gives_the_keep_rules` (the siblings of
+  the increment) and the new `test_a_callable_filter_keeps_a_path_only_if_it_keeps_each_directory_above`
+  (replaces `test_a_callable_filter_compiles_to_that_callable`); `test_a_directory_of_the_filter_blocks_the_events_below_it`
+  in `tests/test_fs_node_watch.py` has two more cases: `["**/*.txt", "!build"]` and a callable filter that rejects `build`
+- With the old `_filter.py`, 11 of these cases fail: 7 keep-rule cases, 2 callable cases, and the
+  trailing-negation and callable cases on the native observer of macOS
+
+**Deviations**:
+
+- The case `(["a/b", "!a"], "a/b", False, True)` of the keep rules is now `False`: it recorded the
+  shortcut that Decision 17 removes. Upstream never asks about `a/b` there, because it rejects
+  the directory `a`
+- `test_a_callable_filter_compiles_to_that_callable` is replaced, because a callable no longer
+  comes back unchanged
+
+**Manual validation**:
+
+- The maintainer confirmed the `compile_filter` session of the increment: a trailing negation and a
+  callable filter drop a path below a rejected directory
+
+### Increment 9: Provider contract
+
+**Goal**: a provider is complete before the service calls it, and the service records a
+connection only when it can end it (Decisions 14 and 15)
+
+**Invariants**:
+
+- The service can call `watch` on a provider as soon as the provider is mounted, so the mount is
+  the last step of the load. `BaseProvider.__init__` mounted before a subclass set its state,
+  and the mount moves live watches to the new provider at once
+- A recorded connection has a callable disposer. `_connect` accepted `None` and `_disconnect`
+  called the disposer without a check: two components held two rules for one value
+
+**Siblings**: a `watch` that returns a non-callable value, and leaves its sink open, when the
+reroute calls `_connect`; a provider that unloads and loads again at one mount; a provider
+mounted below the mount that serves an existing watch. `WatchdogProvider.__init__` is the only
+subclass in the repository that sets state after `super().__init__()`; the `Provider` of
+`test_a_component_can_mount_itself_with_a_config` sets none
+
+**Constraint**: `BaseProvider.cordis_init` returns `None`. The fiber reads its result as an
+effect form, and the mount handle is callable, so a returned handle would be a second disposer of
+the mount
+
+**Files**: `fs/_service.py` (~30), `fs/watchdog.py` (~10), `tests/test_fs.py` (~40),
+`tests/test_fs_node_watch.py` (~40)
+
+**Validation**: `uv run pytest tests/test_fs.py tests/test_fs_node_watch.py tests/test_fs_threading.py`;
+the mount cases fail against the old constructor with `AttributeError`, and the disposer cases
+fail with `TypeError: 'NoneType' object is not callable`
+
+**Docs**: the `FsProvider.watch`, `BaseProvider` (state that a subclass with its own
+`cordis_init` calls `super().cordis_init()`, and return a real disposer in the example), and
+`FsService.watch` docstrings; the "write a provider" part of the user guide
+
+**Status**: ⏳ Planned
+
+### Increment 10: Strategy classes
+
+**Goal**: one class for each schedule strategy in `watchdog.py`; behavior does not change
+
+**Files**: `fs/watchdog.py` (~±150; most lines move), `tests/test_fs_node_watch.py` (~20)
+
+**Plan**:
+
+- Two strategy classes replace the flag `_directory_watch` in `_schedule_plan`,
+  `_report_directory`, `_follow_directory`, `_watch`, and the `_Runner` constructor. Each class
+  has the operations `plan` and `follow`, and the schedule options (`recursive`,
+  `follow_symlink`)
+- `_watches_one_directory` becomes the function that selects the strategy from the observer
+  class, and keeps its error for an unknown observer. It takes the class, so the selection needs
+  no running observer, and `test_an_observer_whose_watch_shape_pycordis_does_not_know_is_refused`
+  keeps its assertions
+
+**Validation**: `uv run pytest tests/test_fs_node_watch.py tests/test_fs_threading.py`, and no
+existing assertion changes
+
+**Docs**: `#` comments at each strategy class; no public docstring changes
+
+**Status**: ⏳ Planned
+
+### Increment 11: Coalescing on the worker
+
+**Goal**: the worker thread coalesces the reports, so the provider starts no thread for a report
+window; behavior does not change
+
+**Files**: `fs/watchdog.py` (~±120), `tests/test_fs_threading.py` (~25)
+
+**Plan**:
+
+- The handler puts a report request on the worker queue, and the worker waits with
+  `Queue.get(timeout=...)` until the next report is due. A release removes the pending reports
+  of its connection, and the worker stays alive while a connection is live, so no report is lost
+  at the end. The key of a request is the connection in this increment, and increment 12
+  changes it to the path
+- `_report_timer` and `_report_due` go away; the due times are written from the worker thread
+  only, so the unlocked write that the review found cannot occur
+
+**Validation**: `uv run pytest tests/test_fs_node_watch.py tests/test_fs_threading.py`, and no
+existing assertion changes; a new thread test counts `threading.enumerate()` during a burst of
+reports and finds the worker and the emitters only. It fails against the `Timer` code
+
+**Docs**: the module and class docstrings of `watchdog.py` (should-fix 5): keep what a user
+needs (the reported paths, the threads, the platform limits), and move the scheduling details to
+`#` comments at the code they describe; read each docstring as a new user would, and shorten any
+sentence that needs a second reading
+
+**Status**: ⏳ Planned
+
+### Increment 12: Report rules
+
+**Goal**: a `change` names the changed file, a directory event reports nothing, and each kept
+side of a move reports (Decisions 16, 18, and 19)
+
+**Invariants**:
+
+- A `change` is a change of a file that the watch holds, and its path is the path of that file
+  in the namespace of the watch path. `Hmr` finds a module by its file, so a report of a
+  directory cannot select the module that changed. The provider kept the path of the connection
+  as the subject of every event, and discarded the information that its consumer needs
+- A report has no other source than a modified, deleted, or moved file event that the filter
+  keeps. The handler treated a `modified` event of a directory as a change of that directory,
+  and an observer sends one each time an entry is created or deleted in it
+- The tests of `Hmr` and the real provider keep one contract for `change`. `FakeFs` reported the
+  path it was given and applied no filter, so it kept a rule that the real provider did not
+
+**Siblings**: a watch of a file (its path is the report); a watch path through a symbolic link;
+a symbolic link to a directory inside the tree, on the per-directory strategy (the report goes
+through the link, Decision 18); a rename that replaces a file (each side that the filter keeps
+reports); the creation and the deletion of a file that the filter does not keep, under
+`**/*.py`; a new `__pycache__` directory; the `.pyc` write that a reload causes
+
+**Files**: `fs/watchdog.py` (~80), `tests/fs_fakes.py` (~30), `tests/test_fs_node_watch.py`
+(~120: the assertions of `{os.fspath(watched)}` become file paths), `tests/test_hmr_watch.py`
+(~60), `conformance/ledger.toml` (~10)
+
+**Changes to tests that assert the old rule**:
+
+- `test_a_change_of_a_directory_entry_reports_the_directory` becomes a test that reports the
+  changed file. Its ledger entry changes from `diverged` to `ported` and loses the divergence ID
+  in this increment, and so does each other entry whose test now gives the upstream result
+- `test_a_directory_made_after_the_schedule_joins_the_watch_when_the_filter_keeps_it` and
+  `test_a_deleted_directory_comes_off_the_observer` assert that the new directory reports
+  nothing, that its schedule exists, and that a write inside it reports its own file
+- `test_a_symlink_inside_the_tree_schedules_its_target_once` also asserts that a write in the
+  target reports its path through the link (Linux `skipif`, as the test has now)
+- `FakeFs.change(path)` reports to a watch only when the watch holds the path and
+  `compile_filter(watch.options.filter)` keeps it, and its docstring states the rule that
+  `FsProvider.watch` states
+
+**Validation**: `uv run pytest`; the new `Hmr` test uses `WatchdogProvider` and two components in
+one scope, edits one file, and asserts one transaction and no restart of the other component
+(slow mark); run the new cases of increments 8–12 on macOS now and on Windows through CI, because
+the Linux jobs use the per-directory strategy
+
+**Docs**: the `FsProvider.watch` and `WatchSink.change` docstrings (the rule for `change`, for a
+directory event, and for a move); the `WatchdogProvider` and `_Dispatch` docstrings; the
+"Watch files" section of the user guide, which says that the report names the directory and has
+to say that it names the changed file; the `fs-watchdog` row (its list of tests too); the ledger
+entries that name it
+
+**Status**: ⏳ Planned
+
+### Increment 13: Hmr scope, records, and close-out
+
+**Goal**: a relative scope entry works, the divergence records are correct, the spec is short,
+and the pull request has a reply
+
+**Files**: `hmr/_service.py` (~10), `tests/test_hmr_watch.py` (~20), `docs/architecture.md` (~10),
+`conformance/ledger.toml` (~10), the tests that carry markers (~20), this spec
+
+**Plan**:
+
+- `Hmr.__init__` makes each scope entry absolute once, so `_scope`, the graph, and the watch
+  share one form of path (should-fix 3). A relative entry is relative to the working directory at
+  the start of the service, as the empty-scope default is. The `HmrConfig.scope` docstring says
+  so
+- The `fs-watchdog` row says that upstream serves a watch through `chokidar` in `watchPath`, and
+  drops the sentences about the parent directory and the Node `fs.watch`. The `hmr-watch` row
+  drops `DEFAULT_WATCH_FILES`, a name that no code defines, and names the default `files`: dot
+  entries and `__pycache__` (should-fix 4)
+- Each test that asserts a pycordis result in place of an upstream result carries
+  `@pytest.mark.divergence("fs-watchdog")`, and each ledger entry that is `diverged` with
+  `fs-watchdog` has such a test. No test carries the marker today; the 19 ledger entries that
+  name the row are the list to check
+- The main body of this spec shrinks to about half its length (should-fix 7): the `Changed`,
+  `Tests`, `Deviations`, and `Manual validation` lists of increments 1–7 and the CI records move
+  to Appendix C, and the increments keep their goal, files, validation, docs, and status
+- The reply to the reviewer is drafted in the chat for the maintainer, not in a repository file,
+  and is not posted: the findings that are fixed with the increment of each, the answers to the
+  three questions (the changed file; a directory event is not a change; `hmr_import_thread.md`
+  stays as a draft that waits for this merge), and the macOS and Windows checks that ran
+
+**Validation**: `uv run pytest` (no unmarked slow tests), `uv run ruff check .`,
+`uv run ruff format --check .`, `uv run python scripts/gen_ref_pages.py`, and
+`uv run zensical build --strict`; the CI jobs of the pull request pass on Linux, Windows, and
+macOS; then the spec moves to `completed/`
+
+**Docs**: the `HmrConfig.scope` docstring; the two rows; the ledger notes; the nav, through
+`gen_ref_pages.py`
+
+**Status**: ⏳ Planned
 
 ## Code Standards
 

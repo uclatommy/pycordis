@@ -899,7 +899,21 @@ _KEEP_RULES: list[tuple[Sequence[str], str, bool, bool]] = [
     (["src", "!src/gen", "src/gen/keep.ts"], "src/gen/keep.ts", False, True),
     (["src", "!src/gen", "src/gen/keep.ts"], "src/gen/other.ts", False, False),
     (["src", "!src/gen", "src/gen/keep.ts"], "src/index.ts", False, True),
-    (["a/b", "!a"], "a/b", False, True),
+    (["a/b", "!a"], "a/b", False, False),
+    # A path below a dropped directory is dropped, also when the dropping
+    # pattern is the last one and no pattern after it can lead below.
+    (["**/*.py", "!build"], "a.py", False, True),
+    (["**/*.py", "!build"], "build/a.py", False, False),
+    (["**/*.py", "!build"], "build/deep/a.py", False, False),
+    (["**/*.py", "!build"], "src/build/a.py", False, True),
+    ([".", "!**/.*", "!**/__pycache__"], "pkg/a.py", False, True),
+    ([".", "!**/.*", "!**/__pycache__"], "pkg/__pycache__/a.pyc", False, False),
+    ([".", "!**/.*", "!**/__pycache__"], ".git/config", False, False),
+    ([".", "!**/.*", "!**/__pycache__"], "a/.git/objects/x", False, False),
+    ([".", "!.dbg"], ".dbg/a.txt", False, False),
+    ([".", "!.dbg"], "b/.dbg/a.txt", False, True),
+    (["**", "!.dbg"], ".dbg/a.txt", False, False),
+    (["**", "!.dbg"], "a/b.txt", False, True),
     # A trailing `**` matches the directory above it as well, and `**` alone
     # matches the path without naming the separator.
     (["src/**"], "src", True, True),
@@ -945,11 +959,24 @@ def test_the_compiled_filter_gives_the_keep_rules(
     assert compile_filter(filter)(path, is_directory) is expected
 
 
-def test_a_callable_filter_compiles_to_that_callable() -> None:
-    def keep(path: str, is_directory: bool) -> bool:
-        return is_directory
+@pytest.mark.parametrize(
+    ("path", "is_directory", "expected"),
+    [
+        ("src", True, True),
+        ("src/a.py", False, True),
+        ("build", True, False),
+        ("build/a.py", False, False),
+        ("build/deep/a.py", False, False),
+        ("src/build/a.py", False, True),
+    ],
+)
+def test_a_callable_filter_keeps_a_path_only_if_it_keeps_each_directory_above(
+    path: str, is_directory: bool, expected: bool
+) -> None:
+    def keep(entry: str, is_dir: bool) -> bool:
+        return entry != "build" if is_dir else entry.endswith(".py")
 
-    assert compile_filter(keep) is keep
+    assert compile_filter(keep)(path, is_directory) is expected
 
 
 @pytest.mark.upstream(

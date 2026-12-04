@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from pycordis import Context, CordisError, Deferred, ImmediateScheduler
-from pycordis.fs import FsService, Watcher
+from pycordis.fs import FsService, Watcher, WatchFilter
 from pycordis.fs import watchdog as watchdog_module
 from pycordis.fs.watchdog import (
     HAS_WATCHDOG,
@@ -730,13 +730,22 @@ def test_an_empty_filter_keeps_the_operating_system_watch(harness: _Harness) -> 
 
 
 @pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
+@pytest.mark.parametrize(
+    ("directory", "filter"),
+    [
+        (".dbg", ["*.txt", "!.dbg"]),
+        ("build", ["**/*.txt", "!build"]),
+        ("build", lambda path, is_dir: path != "build" if is_dir else True),
+    ],
+    ids=["dotted-pattern", "trailing-negation", "callable"],
+)
 def test_a_directory_of_the_filter_blocks_the_events_below_it(
-    harness: _Harness,
+    harness: _Harness, directory: str, filter: WatchFilter
 ) -> None:
     """A directory the filter blocks keeps its whole subtree out of the watch."""
-    blocked = harness.make(".dbg/a.txt")
+    blocked = harness.make(f"{directory}/a.txt")
     kept = harness.make("b.txt")
-    _, changes = harness.watch(harness.dir, filter=["*.txt", "!.dbg"])
+    _, changes = harness.watch(harness.dir, filter=filter)
     harness.drain(changes)
 
     harness.touch(blocked)
