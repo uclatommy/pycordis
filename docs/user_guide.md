@@ -396,10 +396,14 @@ provider is mounted for as long as its fiber lives, and a change of the mounts m
 watch to the provider that now serves its path.
 
 ```python
+import os
 from collections.abc import Callable
 
 from pycordis import Context, ImmediateScheduler
 from pycordis.fs import FsService, WatchOptions, WatchSink
+
+# A path is absolute only with its drive on Windows, so this builds the absolute form.
+NOTES = os.path.abspath("/notes")
 
 
 class ManualProvider:
@@ -422,11 +426,11 @@ class ManualProvider:
 provider = ManualProvider()
 root = Context(ImmediateScheduler())
 root.use(FsService)
-root["fs"].mount("/notes", provider)
+root["fs"].mount(NOTES, provider)
 
 
 def notes_plugin(ctx: Context, config: object) -> None:
-    watch = ctx["fs"].watch("/notes/ideas.md")
+    watch = ctx["fs"].watch(os.path.join(NOTES, "ideas.md"))
     watch.on("ready", lambda: print("notes scan finished"))
     watch.on("change", lambda path: print("changed:", path))
 
@@ -435,7 +439,7 @@ notes_plugin.inject = ["fs"]
 root.use(notes_plugin)
 
 provider.sinks[0].ready()
-provider.sinks[0].change("/notes/ideas.md")
+provider.sinks[0].change(os.path.join(NOTES, "ideas.md"))
 root.fiber.dispose()
 ```
 
@@ -545,7 +549,7 @@ root.provide(CLOCK, clock)
 root.use(TimerService)
 root.use(FsService)
 provider = ManualProvider()
-root["fs"].mount("/notes", provider)
+root["fs"].mount(NOTES, provider)
 
 
 def todo_plugin(ctx: Context, config: object) -> None:
@@ -556,7 +560,7 @@ def todo_plugin(ctx: Context, config: object) -> None:
         paths.clear()
 
     send = ctx["debounce"](flush, 0.2)
-    watch = ctx["fs"].watch("/notes")
+    watch = ctx["fs"].watch(NOTES)
 
     def on_change(path: str) -> None:
         paths.add(path)
@@ -568,8 +572,8 @@ def todo_plugin(ctx: Context, config: object) -> None:
 todo_plugin.inject = ["fs", "timer"]
 root.use(todo_plugin)
 
-provider.sinks[0].change("/notes/a.md")
-provider.sinks[0].change("/notes/b.md")
+provider.sinks[0].change(os.path.join(NOTES, "a.md"))
+provider.sinks[0].change(os.path.join(NOTES, "b.md"))
 clock.advance(0.2)
 root.fiber.dispose()
 ```

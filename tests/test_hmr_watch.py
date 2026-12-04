@@ -44,7 +44,7 @@ POLL_WARMUP = 0.5
 
 # A second scope directory for the test of a rejected transaction. The watch asks for
 # it, and no provider mounts it.
-UNMOUNTED = "/pycordis-hmr-watch-test-unmounted"
+UNMOUNTED = os.path.abspath("/pycordis-hmr-watch-test-unmounted")
 
 # A filter that differs from the default, so a watch that ignores the config shows.
 FILTER = ("src/**", "!**/.*")
@@ -111,7 +111,7 @@ END_SECONDS = 5.0
 _roots: list[Context] = []
 """The root contexts that the tests of this file started."""
 
-CHECK_SCOPE = "/pycordis-hmr-watch-check"
+CHECK_SCOPE = os.path.abspath("/pycordis-hmr-watch-check")
 """A path that exists nowhere, for the root context that checks the `Hmr` slot."""
 
 

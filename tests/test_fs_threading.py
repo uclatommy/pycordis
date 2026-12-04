@@ -5,6 +5,7 @@ on the owner thread, and an event whose connection ended is dropped. These
 tests use a `FramePumpScheduler`, so no step runs while the test does not pump.
 """
 
+import os
 import threading
 
 import pytest
@@ -14,6 +15,11 @@ from pycordis import Context, FramePumpScheduler
 from pycordis.fs import FsService, Watcher, WatchSink
 
 JOIN_TIMEOUT_S = 5
+
+ROOT = os.path.abspath(os.sep)
+DATA = os.path.join(ROOT, "data")
+A_FILE = os.path.join(DATA, "a.txt")
+B_FILE = os.path.join(DATA, "b.txt")
 
 
 def _fs(root: Context) -> FsService:
@@ -51,8 +57,8 @@ def test_a_provider_thread_reports_and_only_the_owner_thread_listens() -> None:
     scheduler.pump(10)  # finish providing the service
     fs = _fs(root)
     provider = FakeProvider()
-    fs.mount("/data", provider)
-    watcher = fs.watch("/data/a.txt")
+    fs.mount(DATA, provider)
+    watcher = fs.watch(A_FILE)
     owner = threading.get_ident()
     events: list[tuple[str, int]] = []
     watcher.on("change", lambda _p: events.append(("change", threading.get_ident())))
@@ -61,7 +67,7 @@ def test_a_provider_thread_reports_and_only_the_owner_thread_listens() -> None:
     def report() -> None:
         provider.calls[0].sink.ready()
         provider.calls[0].sink.ready()  # A duplicate ready dispatches nothing.
-        provider.calls[0].sink.change("/data/a.txt")
+        provider.calls[0].sink.change(A_FILE)
 
     thread = threading.Thread(target=report)
     thread.start()
@@ -84,23 +90,23 @@ def test_a_queued_event_of_a_moved_connection_never_reaches_a_listener() -> None
     fs = _fs(root)
     outer = FakeProvider()
     inner = FakeProvider()
-    fs.mount("/", outer)
-    watcher = fs.watch("/data/a.txt")
+    fs.mount(ROOT, outer)
+    watcher = fs.watch(A_FILE)
     changes: list[str] = []
     watcher.on("change", changes.append)
 
-    _report_from_thread(outer.calls[0].sink, "/data/a.txt")
+    _report_from_thread(outer.calls[0].sink, A_FILE)
     assert changes == []  # Queued: no step has run.
 
-    fs.mount("/data", inner)  # The reroute ends the old connection.
+    fs.mount(DATA, inner)  # The reroute ends the old connection.
 
     scheduler.pump(50)
     assert outer.calls[0].stopped
     assert changes == []  # The queued event of the ended connection is dropped.
 
-    inner.calls[0].sink.change("/data/a.txt")
+    inner.calls[0].sink.change(A_FILE)
     scheduler.pump(50)
-    assert changes == ["/data/a.txt"]
+    assert changes == [A_FILE]
 
 
 @pytest.mark.divergence("fs-owner-thread")
@@ -112,12 +118,12 @@ def test_the_watch_end_waits_and_later_events_are_dropped() -> None:
     scheduler.pump(10)  # finish providing the service
     fs = _fs(root)
     provider = FakeProvider()
-    fs.mount("/data", provider)
+    fs.mount(DATA, provider)
     watchers: list[Watcher] = []
 
     def watch_file(ctx: Context) -> None:
-        watchers.append(ctx["fs"].watch("/data/a.txt"))
-        watchers.append(ctx["fs"].watch("/data/b.txt"))
+        watchers.append(ctx["fs"].watch(A_FILE))
+        watchers.append(ctx["fs"].watch(B_FILE))
 
     watch_fiber = root.inject(["fs"], watch_file)
     scheduler.pump(10)
@@ -134,7 +140,7 @@ def test_the_watch_end_waits_and_later_events_are_dropped() -> None:
     assert provider.calls[0].stopped
     assert not ended.done()  # The pending provider end holds the fiber end.
 
-    _report_from_thread(provider.calls[0].sink, "/data/a.txt")
+    _report_from_thread(provider.calls[0].sink, A_FILE)
     scheduler.pump(50)
     assert changes == []  # No listener runs after the effect reverted.
 
