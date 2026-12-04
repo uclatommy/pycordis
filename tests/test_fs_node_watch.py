@@ -1097,10 +1097,8 @@ def test_a_directory_moved_out_of_the_kept_part_of_the_tree_comes_off_the_observ
     # moved directory holds paths the filter keeps while standing outside the
     # part of the tree the filter keeps.
     os.rename(os.fspath(deep), os.fspath(harness.dir / "pkg" / "skip" / "deep"))
-    harness.wait_for(lambda: deep_dir in schedules.stopped)
-    assert deeper_dir in schedules.stopped, (
-        "a directory inside a directory that left comes off with it"
-    )
+    # A directory inside a directory that left comes off with it.
+    harness.wait_for(lambda: {deep_dir, deeper_dir} <= set(schedules.stopped))
     # A directory that leaves the tree is a change of the kept directory it left,
     # so the watch reports the move. The rule below is about what follows it.
     harness.drain(changes)
@@ -1134,10 +1132,8 @@ def test_a_deleted_directory_comes_off_the_observer(
     harness.drain(changes)
 
     shutil.rmtree(os.fspath(deep))
-    harness.wait_for(lambda: deep_dir in schedules.stopped)
-    assert deeper_dir in schedules.stopped, (
-        "a directory below the deleted one comes off with it"
-    )
+    # A directory below the deleted one comes off with it.
+    harness.wait_for(lambda: {deep_dir, deeper_dir} <= set(schedules.stopped))
     harness.wait_for_change(changes)
     assert harness.paths(changes) == {os.fspath(harness.dir)}
 
@@ -1206,10 +1202,8 @@ def test_a_failure_of_one_directory_of_the_plan_takes_the_kept_ones_off(
         assert any("boom" in str(error) for error in errors)
         root = os.path.realpath(os.fspath(harness.dir))
         pkg = os.path.realpath(os.fspath(harness.dir / "pkg"))
-        harness.wait_for(lambda: root in schedules.stopped)
-        assert pkg in schedules.stopped, (
-            "the directories scheduled before the failure come off the observer"
-        )
+        # The directories scheduled before the failure come off the observer.
+        harness.wait_for(lambda: {root, pkg} <= set(schedules.stopped))
     finally:
         harness.end_all()
 
