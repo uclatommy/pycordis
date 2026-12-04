@@ -5439,7 +5439,7 @@ note = "The watch tests write their files with `PluginDir.write` of the `plugins
 [items."hmr/watch.spec.ts::Hmr with fs::base::accepts a absolute path without a context directory"]
 status = "not-applicable"
 hash = "1e0eec99f54f1f66a05772487ba081fba29e74c73e90aa09abf42a40560b467a"
-note = "A scope entry is a file system path, so no specifier is parsed. `add_scope` takes the entry as it is, and the watch path of the entry is `os.path.abspath` of it."
+note = "A scope entry is a file system path, so no specifier is parsed: `Hmr` watches an absolute entry as it is, which is the upstream result. No test translates this case."
 
 [items."hmr/watch.spec.ts::Hmr with fs::base::accepts a drive-letter base"]
 status = "not-applicable"
@@ -5449,17 +5449,17 @@ note = "A drive-letter path is a Windows file system path, and `os.path.abspath`
 [items."hmr/watch.spec.ts::Hmr with fs::base::accepts a file URL without a context directory"]
 status = "not-applicable"
 hash = "1e0eec99f54f1f66a05772487ba081fba29e74c73e90aa09abf42a40560b467a"
-note = "A `from` value is a file system path, so the service takes no URL."
+note = "A scope entry is a file system path, so the service takes no URL."
 
 [items."hmr/watch.spec.ts::Hmr with fs::base::accepts a relative path without a context directory"]
 status = "not-applicable"
 hash = "1e0eec99f54f1f66a05772487ba081fba29e74c73e90aa09abf42a40560b467a"
-note = "A `from` value is a file system path, and `add_scope` rejects a relative path with `invalid root {}, expected an absolute path`."
+note = "A context has no directory. A relative entry of `HmrConfig.scope` resolves against the working directory when the service starts, which is the upstream result. No test translates this case."
 
 [items."hmr/watch.spec.ts::Hmr with fs::base::defaults to the context directory"]
 status = "not-applicable"
 hash = "3b6a13eebd5fa9afed417dd3fba2731982f62fb11ab9da43292be211d96a8873"
-note = "The watch has no context directory. The host gives the scope entries to `add_scope`, and the watch covers each entry."
+note = "A context has no directory. Without a scope, `Hmr` watches the working directory, as the translated case `defaults to the working directory without a context directory` tests."
 
 [items."hmr/watch.spec.ts::Hmr with fs::base::defaults to the working directory without a context directory"]
 status = "ported"
@@ -5469,7 +5469,7 @@ note = "Without a scope entry, the watch covers the working directory, which is 
 [items."hmr/watch.spec.ts::Hmr with fs::base::resolves a relative base against the context"]
 status = "not-applicable"
 hash = "03f441078d66db43e3bf55b203e81597d2f7055d6ed210f5e5ed8be19f5afef5"
-note = "A `from` value is a file system path, and `add_scope` rejects a relative path with `invalid root {}, expected an absolute path`, so there is no base to resolve."
+note = "A context has no directory to resolve against. A relative entry of `HmrConfig.scope` resolves against the working directory when the service starts."
 
 [items."hmr/watch.spec.ts::Hmr with fs::does not watch with empty `files`"]
 status = "ported"
@@ -5504,7 +5504,7 @@ note = "The Python import system has no shadowing of one package by a nearer one
 [items."hmr/watch.spec.ts::Hmr with fs::retries the changes of a failed batch with a batch queued behind it"]
 status = "not-applicable"
 hash = "5a3746475444f4cd6c8dcc05f2dae2e1ec1c4d6b978e3914e5904790745a33a6"
-note = "Upstream holds its transaction in flight with a module top-level `await`, which module evaluation in Python has no form of, so no batch waits behind a held one. The Python counterparts are `test_a_window_that_opens_while_a_transaction_runs_waits_for_it` for a batch behind a running transaction, and `test_a_failed_batch_retries_its_paths_with_the_next_one` and `test_a_transaction_that_rejects_keeps_its_whole_batch` for the retry after a unit that aborts and after a transaction that rejects."
+note = "Upstream holds its first transaction with a module top-level `await`, which Python module code has no form of. A host can hold a transaction through its `ImportRunner`, and no test translates this case with one. The related tests are `test_windows_that_end_during_a_transaction_reload_together_after_it` for windows that end while a transaction runs, and `test_a_failed_batch_retries_its_paths_with_the_next_one` and `test_a_transaction_that_rejects_keeps_its_whole_batch` for the retry after a unit that aborts and after a transaction that rejects."
 
 [items."hmr/watch.spec.ts::Hmr with fs::retries the changes of a failed batch with the next one"]
 status = "ported"
@@ -5711,7 +5711,7 @@ note = "A rule for a Windows URL that resolves to a drive-relative path. pycordi
 status = "ported"
 target = "pycordis.fs._service.FsService.resolve"
 hash = "75e4ce3435eb69a397d4938d6690783a0379c86672627fdc1b9cef53a8c8e783"
-note = "`resolve` rejects a path that is not absolute with `FsError` code `InvalidPath`. Tests: `test_resolve_rejects_a_relative_path` and `test_mount_with_a_relative_prefix_raises_invalid_path` in tests/test_fs.py."
+note = "`resolve` rejects a path that is not absolute with `FsError` code `InvalidPath`. Tests: `test_resolve_rejects_a_relative_path` and `test_a_provider_component_with_a_bad_mount_fails_its_fiber` in tests/test_fs.py."
 
 [items."fs-node/src/index.ts:run"]
 status = "pending"
@@ -5901,7 +5901,7 @@ note = "A file watch ignores the filter. Test: `test_a_filter_does_not_hide_a_wa
 status = "adapted"
 hash = "c3fbecc519892ee1442e7a6f3f12909316242cc58607387b6e8aa070ec2b066a"
 divergence = "fs-watch-filter"
-note = "The filter applies to the entries below the watched directory, never to the watched directory itself, which is the root that the entries are relative to. Tests: `test_the_filter_gets_the_entry_path_and_its_type` in tests/test_fs_node_watch.py and `test_an_event_reports_when_its_kind_and_the_filter_keep_it` in tests/test_fs_watchdog_events.py."
+note = "The filter applies to the entries below the watched directory, never to the watched directory itself, which is the root that the entries are relative to. Test: `test_the_filter_gets_the_entry_path_and_its_type` in tests/test_fs_node_watch.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::does not call a listener removed by another one in the same dispatch"]
 status = "ported"
@@ -5981,7 +5981,7 @@ note = "The watch is an effect of the fiber that created it. Test: `test_ending_
 [items."fs-node/watch.spec.ts::Fs::watch::stops calling a listener once the watch is disposed"]
 status = "ported"
 hash = "38bc12fd76a6f39ae4e32880566699e0548a62485e7ce42b342043f2ca572f1e"
-note = "The end closes the sink before the stop call, and an event that is still queued is dropped. Tests: `test_dispose_ends_the_watch_and_drops_queued_events` in tests/test_fs.py and `test_a_ended_watch_reports_no_change` in tests/test_fs_node_watch.py."
+note = "The end closes the sink before the stop call, and an event that is still queued is dropped. Test: `test_dispose_ends_the_watch_and_drops_queued_events` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::treats a file replaced with a symbolic link to a directory as a directory"]
 status = "adapted"
@@ -5993,7 +5993,7 @@ note = "The removal of the file is a change, so the watch reports the path it ho
 status = "adapted"
 hash = "93c485faeee718753afb6e1a3e6df654e117250a9302ef534f5f77b33e3f55d2"
 divergence = "fs-watchdog"
-note = "On an observer that needs one operating-system watch for each directory, the provider follows a link to a directory and reports a changed file inside its target through the link. An observer that watches a whole tree reports what the operating system reports for that tree, which has no change inside a link target outside it. Tests: `test_a_symlink_inside_the_tree_schedules_its_target_once` and `test_a_link_to_a_directory_inside_the_tree_gives_one_report_of_the_file` in tests/test_fs_node_watch.py, and `test_a_file_below_the_target_of_a_link_reports_through_the_first_path_of_the_pass` in tests/test_fs_watchdog_events.py."
+note = "On an observer that needs one operating-system watch for each directory, the provider follows a link to a directory and reports a changed file inside its target through the link. An observer that watches a whole tree reports what the operating system reports for that tree, which has no change inside a link target outside it. Test: `test_a_symlink_inside_the_tree_schedules_its_target_once` in tests/test_fs_node_watch.py."
 
 [items."fs/index.spec.ts::Fs::file::reads the content of a stream in several forms"]
 status = "diverged"
