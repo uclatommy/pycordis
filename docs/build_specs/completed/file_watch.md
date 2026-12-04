@@ -1051,13 +1051,15 @@ observers
 
 **Tests**:
 
-- `uv run pytest`: 1926 passed on macOS; `ruff check`, `ruff format --check`, and
+- `uv run pytest`: 1930 passed on macOS; `ruff check`, `ruff format --check`, and
   `zensical build --strict` are clean
 - CI of the pull request: every job passes (lint, docs, build, and the test jobs for Python 3.12,
   3.13, and 3.14 on Linux, Windows, and macOS)
 - New cases: the case-folding rule of `resolve` (`test_fs.py`), a deleted file reports the watch of
-  the file and of its directory (`test_fs_node_watch.py`), and a deleted module file is not
-  retried (`test_hmr_watch.py`). The first and the last fail without their fix
+  the file and of its directory, and a deleted file follows the filter of the watch, each on the
+  native and the one-directory observer (`test_fs_node_watch.py`), and a deleted module file is
+  not retried (`test_hmr_watch.py`). Each fails without its fix; on macOS, the deletion cases fail
+  only on the one-directory observer, because FSEvents reports a deletion as a modification
 - Changed harness: `Harness.watch` waits for `ready`, and `wait_for_change` writes the file
   again while no report arrives
 

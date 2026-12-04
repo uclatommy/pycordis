@@ -571,6 +571,7 @@ def test_moving_a_watched_file_away_reports_the_watch(harness: _Harness) -> None
     assert harness.paths(changes) == {file_path}
 
 
+@pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
 @pytest.mark.parametrize("watched", ["file", "directory"])
 def test_a_deleted_file_reports_the_watch(harness: _Harness, watched: str) -> None:
     """A deletion is a change: the watch of the file, or of its directory, reports."""
@@ -583,6 +584,24 @@ def test_a_deleted_file_reports_the_watch(harness: _Harness, watched: str) -> No
     harness.wait_for_change(changes)
 
     assert harness.paths(changes) == {target}
+
+
+@pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
+def test_a_deleted_file_follows_the_filter_of_the_watch(harness: _Harness) -> None:
+    """The filter decides about a deleted file as it does about a modified one."""
+    blocked = harness.make("a.md")
+    kept = harness.make("b.txt")
+    _, changes = harness.watch(harness.dir, filter=["*.txt"])
+    harness.drain(changes)
+
+    os.remove(blocked)
+    harness.settle()
+    harness.settle()
+    assert changes == []
+
+    os.remove(kept)
+    harness.wait_for_change(changes)
+    assert harness.paths(changes) == {os.fspath(harness.dir)}
 
 
 def test_a_change_outside_the_watched_directory_reports_nothing_to_the_watch(
