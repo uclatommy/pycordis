@@ -5761,8 +5761,8 @@ note = "The ancestor test of a compiled pattern, in src/pycordis/fs/_filter.py."
 status = "adapted"
 target = "pycordis.fs._filter.compile_filter"
 hash = "94f1a21476ba012e97e1dab9b0f4a5e25cc0b7e78a79e0ee5f89114fe9cd40a1"
-divergence = "fs-watchdog"
-note = "A compiled filter answers for one entry name and its type, and rejects an entry that leads outside the watched directory while it compiles. It keeps a path only if it keeps each directory above it, for a pattern filter and for a callable one (Decision 17): upstream tests the ancestors of a path only for the patterns before a trailing negation, and it never asks about a path below a rejected directory."
+divergence = "fs-watch-filter"
+note = "A compiled filter answers for one entry name and its type, and rejects an entry that leads outside the watched directory while it compiles. It keeps a path only if it keeps each directory above it, for a pattern filter and for a callable one: upstream tests the ancestors of a path only for the patterns before a trailing negation, and it never asks about a path below a rejected directory."
 
 [items."fs-node/src/watcher.ts:watchPath"]
 status = "adapted"
@@ -5882,25 +5882,25 @@ note = "A dispatch reads the listener list once, so a listener that another list
 [items."fs-node/watch.spec.ts::Fs::watch::decides an entry by the last pattern that matches it or one of its ancestors"]
 status = "adapted"
 hash = "994d3cb09ab031e59729a66351cdcd49f669f44e0b62ae9d733e0a830a972647"
-divergence = "fs-watchdog"
+divergence = "fs-watch-filter"
 note = "`compile_filter` owns the rule. Test: `test_the_compiled_filter_gives_the_keep_rules` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::descends into a directory whose name a pattern escapes"]
 status = "adapted"
 hash = "b3178db4f14f119c67f1ac9da092ab71697fac69015bff38b9faef13a4e9efb8"
-divergence = "fs-watchdog"
+divergence = "fs-watch-filter"
 note = "The rule answers for the ancestor directories of an entry, including a name that no pattern selects. Test: `test_the_compiled_filter_gives_the_keep_rules` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::does not apply `filter` to a watched file"]
 status = "adapted"
 hash = "66172fc651f229e4d30ec97bde563e4e2a8a8d5bbb2f52501018998394a9a95f"
-divergence = "fs-watchdog"
+divergence = "fs-watch-filter"
 note = "A file watch ignores the filter. Test: `test_a_filter_does_not_hide_a_watched_file` in tests/test_fs_node_watch.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::does not apply `filter` to the watched directory"]
 status = "adapted"
 hash = "c3fbecc519892ee1442e7a6f3f12909316242cc58607387b6e8aa070ec2b066a"
-divergence = "fs-watchdog"
+divergence = "fs-watch-filter"
 note = "The filter applies to the entries below the watched directory, never to the watched directory itself, which is the root that the entries are relative to. Tests: `test_the_filter_gets_the_entry_path_and_its_type` in tests/test_fs_node_watch.py and `test_an_event_reports_when_its_kind_and_the_filter_keep_it` in tests/test_fs_watchdog_events.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::does not call a listener removed by another one in the same dispatch"]
@@ -5936,7 +5936,7 @@ note = "A provider error reaches the sink, and the sink gives it to the `error` 
 [items."fs-node/watch.spec.ts::Fs::watch::keeps no entry with an empty `filter`"]
 status = "adapted"
 hash = "a10aa6448d3fcc430c42d07dc7cc3d024f0cc8f9bb688d6ded0aec59a54ccded"
-divergence = "fs-watchdog"
+divergence = "fs-watch-filter"
 note = "An empty list compiles to the rule that keeps nothing, and the watch reports nothing. Tests: `test_an_empty_filter_reports_no_change` in tests/test_fs_watchdog_events.py and `test_the_compiled_filter_gives_the_keep_rules` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::keeps watching a file replaced through renames"]
@@ -5948,13 +5948,13 @@ note = "Both sides of a rename of the watched file name that file, so the report
 [items."fs-node/watch.spec.ts::Fs::watch::passes `filter` the paths relative to the watched directory and their types"]
 status = "adapted"
 hash = "49cec4f9fcc00f799a55fb7b44ed732440dc66589afa43843d97ef63705dea7d"
-divergence = "fs-watchdog"
+divergence = "fs-watch-filter"
 note = "The filter of a directory watch answers for one entry name at a time, with the type of that entry. Test: `test_the_filter_gets_the_entry_path_and_its_type` in tests/test_fs_node_watch.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::rejects a `filter` entry leading outside the watched directory"]
 status = "adapted"
 hash = "ad7f82eb1dc2d8f35d406e699b8d20803f50e23011fb8d13b90d310e3e6b16c4"
-divergence = "fs-watchdog"
+divergence = "fs-watch-filter"
 note = "`compile_filter` rejects the entry. Test: `test_an_entry_outside_the_watched_directory_raises` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::reports the changed file of a watched directory"]

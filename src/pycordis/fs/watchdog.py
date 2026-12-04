@@ -762,8 +762,12 @@ class WatchdogProvider(BaseProvider):
     The observer adds emitter threads: an observer that needs one watch for each
     directory (`inotify`, `kqueue`, polling) runs one emitter thread for each
     watched directory. A directory that the filter does not keep is not watched
-    on such an observer. On macOS and Windows one recursive watch covers the
-    tree, and the filter applies to its events.
+    on such an observer. The provider reads the tree once, shares the watch of a
+    directory between the watches that need it, puts a kept directory that is
+    made or moved in later on the observer, and takes a directory off when it
+    moves out or is removed. On macOS and Windows one recursive watch covers the
+    tree, and the filter applies to its events, so a directory that the filter
+    does not keep still costs the observer a scan.
 
     A report names the file that changed. A watch of a directory reports the
     path of the changed file below it, written with the watch path as its
@@ -777,7 +781,10 @@ class WatchdogProvider(BaseProvider):
     symbolic link reports paths through the same link. On an observer that
     needs one watch for each directory, a symbolic link to a directory is
     followed, and a change of a file inside its target reports the path through
-    the link.
+    the link. The provider reads the names of a directory in sorted order, so a
+    directory that two paths reach reports through the path that comes first. A
+    watched file that a symbolic link to a directory replaces reports its
+    removal, and such an observer then reports no change inside that directory.
 
     A failure of a schedule reaches the `error` listeners of its watch. An
     emitter failure that `watchdog` does not raise cannot reach them: the
