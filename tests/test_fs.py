@@ -13,6 +13,9 @@ from pycordis.fs import (
     FsError,
     FsService,
     ProviderConfig,
+    Watcher,
+    WatchOptions,
+    WatchSink,
     compile_filter,
 )
 
@@ -47,11 +50,17 @@ def _pump_fs() -> tuple[FramePumpScheduler, FsService]:
     "fs/index.spec.ts::Fs::mount::forwards a location to the provider of the"
     " longest prefix that contains it"
 )
-def test_watches_go_to_the_mount_with_the_longest_prefix(fs: FsService) -> None:
+@pytest.mark.parametrize(
+    "inner_first", [False, True], ids=["outer-first", "inner-first"]
+)
+def test_watches_go_to_the_mount_with_the_longest_prefix(
+    fs: FsService, inner_first: bool
+) -> None:
     outer = FakeProvider()
     inner = FakeProvider()
-    fs.mount(ROOT, outer)
-    fs.mount(DATA + os.sep, inner)
+    mounts = [(ROOT, outer), (DATA + os.sep, inner)]
+    for prefix, provider in reversed(mounts) if inner_first else mounts:
+        fs.mount(prefix, provider)
 
     fs.watch(os.path.join(DATA, "a.txt"))
     fs.watch(DATA)
@@ -429,7 +438,10 @@ def test_a_failing_error_listener_does_not_loop(
     assert any("second boom" in record.getMessage() for record in caplog.records)
 
 
-def test_a_pending_deferred_failure_reports_later(fs: FsService) -> None:
+@pytest.mark.parametrize("disposed", [False, True], ids=["live", "disposed"])
+def test_a_pending_deferred_failure_reports_later(
+    fs: FsService, disposed: bool
+) -> None:
     provider = FakeProvider()
     fs.mount(DATA, provider)
     watcher = fs.watch(FILE)
@@ -444,10 +456,13 @@ def test_a_pending_deferred_failure_reports_later(fs: FsService) -> None:
 
     provider.calls[0].sink.change(FILE)
     assert errors == []
+    if disposed:
+        watcher.dispose()
     boom = ValueError("boom")
     deferred.reject(boom)
 
-    assert errors == [boom]
+    # A watch that has ended reports nothing.
+    assert errors == ([] if disposed else [boom])
 
 
 @pytest.mark.upstream(
@@ -473,6 +488,9 @@ def test_a_removed_listener_is_skipped_during_dispatch(fs: FsService) -> None:
     provider.calls[0].sink.change(FILE)
 
     assert order == ["first"]
+    stop_second()  # A second removal does nothing.
+    provider.calls[0].sink.change(FILE)
+    assert order == ["first", "first"]
 
 
 @pytest.mark.upstream(
@@ -496,6 +514,13 @@ def test_dispose_ends_the_watch_and_drops_queued_events(fs: FsService) -> None:
     for name in ("change", "ready", "error"):
         with pytest.raises(CordisError):
             watcher.on(name, lambda *_args: None)  # type: ignore[arg-type]
+
+
+def test_a_listener_for_an_unknown_event_raises_value_error(fs: FsService) -> None:
+    fs.mount(DATA, FakeProvider())
+    watcher = fs.watch(FILE)
+    with pytest.raises(ValueError, match="not a watch event: 'changes'"):
+        watcher.on("changes", lambda *_args: None)  # type: ignore[call-overload]
 
 
 @pytest.mark.upstream(
@@ -647,7 +672,18 @@ def test_an_async_listener_runs_only_on_the_watch_fiber() -> None:
     "fs-node/watch.spec.ts::Fs::watch::calls a `ready` listener added after the "
     "initial scan asynchronously"
 )
-def test_a_ready_listener_added_later_runs_in_a_later_step() -> None:
+@pytest.mark.parametrize(
+    ("end", "expected"),
+    [
+        (lambda watcher, stop: None, 1),
+        (lambda watcher, stop: stop(), 0),
+        (lambda watcher, stop: watcher.dispose(), 0),
+    ],
+    ids=["kept", "removed-before-the-step", "disposed-before-the-step"],
+)
+def test_a_ready_listener_added_later_runs_in_a_later_step(
+    end: Callable[[Watcher, Callable[[], None]], object], expected: int
+) -> None:
     scheduler, fs = _pump_fs()
     provider = FakeProvider()
     fs.mount(DATA, provider)
@@ -661,10 +697,11 @@ def test_a_ready_listener_added_later_runs_in_a_later_step() -> None:
         nonlocal calls
         calls += 1
 
-    watcher.on("ready", count)
+    stop = watcher.on("ready", count)
     assert calls == 0  # The listener is not run synchronously.
+    end(watcher, stop)
     scheduler.pump(10)
-    assert calls == 1
+    assert calls == expected
 
 
 @pytest.mark.parametrize(
@@ -728,12 +765,23 @@ def test_a_sink_error_event_without_an_error_listener_is_logged(
     assert any("boom" in record.getMessage() for record in caplog.records)
 
 
+class _ValueDisposer(FakeProvider):
+    """A provider whose disposer returns a value that is neither a Deferred nor None."""
+
+    def watch(
+        self, sink: WatchSink, path: str, options: WatchOptions
+    ) -> Callable[[], Deferred[None] | None]:
+        super().watch(sink, path, options)
+        return lambda: 42  # type: ignore[return-value]
+
+
+@pytest.mark.parametrize("rejects", [True, False], ids=["rejects", "returns-a-value"])
 def test_a_disposer_failure_during_a_move_reaches_the_error_listeners(
-    root: Context,
+    root: Context, rejects: bool
 ) -> None:
     root.use(FsService)
     fs = _fs(root)
-    outer = FakeProvider()
+    outer = FakeProvider() if rejects else _ValueDisposer()
     inner = FakeProvider()
     fs.mount(ROOT, outer)
     watcher = fs.watch(FILE)
@@ -741,13 +789,17 @@ def test_a_disposer_failure_during_a_move_reaches_the_error_listeners(
     watcher.on("error", errors.append)
 
     pending = outer.calls[0].block()
-    fs.mount(DATA, inner)  # The reroute ends the outer connection and waits.
+    fs.mount(DATA, inner)  # The reroute ends the outer connection.
 
     assert inner.calls[0].path == FILE
-    boom = ValueError("boom")
-    pending.reject(boom)
-
-    assert errors == [boom]
+    if rejects:
+        boom = ValueError("boom")
+        pending.reject(boom)
+        assert errors == [boom]
+    else:
+        assert [str(error) for error in errors] == [
+            "the provider disposer must return a Deferred or None"
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -902,6 +954,14 @@ _KEEP_RULES: list[tuple[Sequence[str], str, bool, bool]] = [
     (["?ain.ts"], ".main.ts", False, False),
     (["log[!0-9].ts"], "logx.ts", False, True),
     (["log[!0-9].ts"], "log1.ts", False, False),
+    # A class takes one of its characters. A `]` right after the `[` is one of
+    # them, and an escaped character inside a class names itself.
+    (["v[12].ts"], "v2.ts", False, True),
+    (["v[12].ts"], "v3.ts", False, False),
+    (["v[]x].ts"], "v].ts", False, True),
+    (["v[]x].ts"], "vy.ts", False, False),
+    (["v[a\\]].ts"], "v].ts", False, True),
+    (["v[a\\]].ts"], "vb.ts", False, False),
 ]
 
 
