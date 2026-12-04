@@ -1,7 +1,7 @@
 # Build Spec: Hmr Import Off the Owner Thread
 
-**Status**: 📝 Draft — waiting for maintainer review of the [Decisions](#decisions); spec 2 of 2
-(see [Dependencies](#dependencies))
+**Status**: 📋 Ready — the maintainer approved the [Decisions](#decisions); spec 2 of 2 (see
+[Dependencies](#dependencies))
 
 **Reference**: [#26 Let `Hmr` import modules off the owner thread](https://github.com/uclatommy/pycordis/issues/26)
 
@@ -15,7 +15,8 @@ transaction stays on the owner thread.
 
 ### The transaction today
 
-`Hmr._apply` runs stages 1 and 2 in one synchronous block on the owner thread:
+`_transaction` calls `Hmr._apply` in one `_Running.synchronous()` block on the owner thread.
+`_apply` does these steps:
 
 1. snapshot the old graph, classify, and find the stale components;
 2. evict the accepted modules;
@@ -47,12 +48,19 @@ sequenceDiagram
   move after the `await`.
 - **The registry check** (`resolve(value) is None`, `_holds_other_value`) runs on the owner
   thread after the job. A failed check sets `item.error` or `item.skip` as it does today.
-- **`ImportRunner`**: `type ImportRunner = Callable[[Callable[[], None]], Deferred[None] | None]`.
-  `None` means that the runner ran the job inline. The default runner calls the job inline, so
-  the behavior and the step count do not change. A host passes, for example,
+- **`ImportRunner`**: `type ImportRunner = Callable[[Callable[[], None]], Deferred[None] | None]`,
+  with an attribute docstring, as `ModuleGraph` has in `hmr/_graph.py`. `None` means that the
+  runner ran the job inline. The default runner calls the job inline, so the behavior and the
+  step count do not change. A host passes, for example,
   `lambda job: Deferred.from_future(pool.submit(job))`.
+- **Runner contract**: the returned `Deferred` settles only after the job has returned or
+  raised, or when the job will never start (a future that was cancelled before it started).
+  The rollback depends on this rule, because it must not run while the job imports.
+  `Deferred.from_future(pool.submit(job))` obeys it.
 - `Hmr(ctx, config=None, *, graph=None, run_imports=None)`. The constructor keyword follows
-  `graph`. A callable is not config data (Decision 1).
+  `graph`, and a host passes it the same way, from the `__init__` of a subclass (see
+  `test_a_host_graph_decides_which_modules_reload`). A callable is not config data
+  (Decision 1).
 
 ### Loaded-module attribution (Decision 2)
 
@@ -70,16 +78,37 @@ not recorded. `item.loaded` and the rollback use the recorded names (intersected
 `sys.modules`), not the difference. The inline runner uses the same mechanism, so one rule
 covers both paths.
 
+- **Install and removal**: bind a new list to `sys.meta_path` (`[finder, *sys.meta_path]`, and
+  later the list without the finder). Never use `insert` or `remove` on the list. CPython's
+  `_find_spec` iterates over the list object that it read, so an in-place removal on one
+  thread can skip a finder for an import on another thread.
+- **Scope of the rule** (approved): the transaction removes only the modules that the import
+  system found on the job's thread. A module that module code puts into `sys.modules` by hand,
+  a module that a finder ahead of the recording finder finds, and a module that a host `graph`
+  function imports after the job stay loaded after an abort or a rollback. The `reconcile`
+  docstring states this rule.
+- `Backup.rollback(loaded: Collection[str]) -> None` removes the names of `loaded` that
+  `sys.modules` holds, and then restores every evicted module that is not in `loaded`.
+
 ### Nested calls and threads
 
 - Module code that runs on the worker and calls `reconcile`, `ctx.use`, or any other
   owner-thread method raises `CordisError("WRONG_THREAD")` from `assert_owner`. The import of
   that item fails, and its unit aborts. This is not a new rule: the existing fail-fast check
   enforces it.
-- During the job, `_Running.inside` is `False` on the owner thread, because other steps are not
-  part of the transaction. A `reconcile` from such a step waits for the running transaction,
-  as a call from outside does. Only the two synchronous blocks before and after the `await`
-  set `inside`.
+- `_apply` sets `inside` for its two owner blocks. The call `run_imports(job)` is in the first
+  block, so an inline job runs with `inside` set, and a `reconcile` call from module code
+  rejects at once, as the `reconcile` docstring states. Only the `await` is outside: while a
+  worker job runs, `inside` is `False`, because other owner steps are not part of the
+  transaction. A `reconcile` from such a step waits for the running transaction, as a call
+  from outside does.
+- During the job, owner steps can create or dispose fibers of a stale component. The block
+  after the `await` uses the live registry: `RegistryService.replace` moves a fiber that was
+  created during the job, and returns `[]` for a component that has no live fiber now.
+- **Disposal during the job** (approved): the `cordis_init` disposer returns the `Deferred` of
+  the running transaction (`Disposer` can return a `Deferred`), and clears `Hmr._active` only
+  after the transaction ends. A second `Hmr` cannot start, and change `sys.modules`, while a
+  job imports.
 
 ### Risks to document
 
@@ -92,12 +121,13 @@ These risks belong in the `reconcile` docstring (`!!! warning`) and in the user 
 - Module code that needs the main thread (GUI setup, `signal.signal`) fails on a worker. The
   unit aborts, and the old modules come back.
 - Because of the GIL, a CPU-bound import still slows the frames, but it does not stop them.
-- Two transactions never overlap, because `reconcile` already serializes them. The host must
-  not run another reloader that changes `sys.modules` during the job.
+- Two transactions never overlap: `reconcile` serializes the transactions of one `Hmr`, and a
+  dispose of `Hmr` waits for the running transaction before another `Hmr` can start. The host
+  must not run another reloader that changes `sys.modules` during the job.
 
 ## Decisions
 
-The maintainer decides these before implementation. Each one has a recommendation.
+The maintainer approved each recommendation below.
 
 1. **API shape: a job runner, not a per-module importer.** The issue proposes an importer that
    returns a module or a `Deferred` of one.
@@ -128,14 +158,19 @@ The maintainer decides these before implementation. Each one has a recommendatio
 ```
 src/pycordis/hmr/
 ├── __init__.py           # MODIFY: export ImportRunner
-├── _service.py           # MODIFY: split _apply around one await; run_imports; checks after the job
+├── _service.py           # MODIFY: split _apply around one await; run_imports; checks after the job;
+│                         #         the init disposer waits for the running transaction
 └── _modules.py           # MODIFY: recording finder; Backup.rollback takes the recorded names
 tests/
-├── test_hmr_reconcile.py # MODIFY: parametrize attribution cases over inline and thread runners
+├── hmr_fixtures.py       # MODIFY: a thread runner fake (threading.Thread, timed join)
+├── test_hmr_reconcile.py # MODIFY: other-thread import during an inline job; parametrize the
+│                         #         sys.modules cases over the inline and thread runners
 └── test_hmr_thread.py    # CREATE: worker runner, owner steps during the job, wrong-thread module code
 docs/
 ├── user_guide.md         # MODIFY: "Reload modules": the Blocking rule and the risks
 └── architecture.md       # MODIFY: hmr-import-thread row
+conformance/
+└── ledger.toml           # MODIFY: a note on Hmr._reconcile and Hmr._analyze
 ```
 
 ## Implementation References
@@ -149,20 +184,32 @@ docs/
   - `Scheduler.assert_owner` and `owner_thread`: the existing wrong-thread enforcement.
   - `EdgeCache` thread rules (one thread at a time): the cache is used only in the owner
     blocks.
+  - `Disposer` (`fiber.py`): a disposer can return a `Deferred`, which the init disposer uses
+    to wait for the running transaction.
+  - `ImmediateScheduler.serve(until, timeout)`: waits, with no `time.sleep`, for a transaction
+    that a thread runner completes.
 - **Upstream**: none. Node evaluates modules on the main thread. The ledger entries
-  `hmr/src/index.ts:Hmr._reconcile` and `Hmr._analyze` keep their status, and their notes name
-  the divergence.
+  `hmr/src/index.ts:Hmr._reconcile` and `hmr/src/index.ts:Hmr._analyze` keep their status and
+  their `divergence = "hmr-modules"`, and get a `note` that names `hmr-import-thread` (an
+  entry has one `divergence` field).
 
 ## Key Constraints
 
-- With the default runner, every existing `tests/test_hmr_*.py` test passes with no change.
+- With the default runner, every existing `tests/test_hmr_*.py` test passes, and its
+  assertions do not change. Parametrization adds the thread-runner case.
 - Registry, context, fiber, and logger calls run only in the owner blocks. The job touches only
   `importlib`, `sys.modules`, and the stale items.
-- `_apply` stays one coroutine with one `await`. Do not extract the owner blocks into more
-  stages than the two that the `await` makes.
+- `_apply` becomes one coroutine with one `await`. Do not extract the owner blocks into more
+  stages than the two that the `await` makes. With the inline runner there is no `await`, so
+  the step count does not change.
+- `run_imports(job)` is called inside the first owner block (see
+  [Nested calls and threads](#nested-calls-and-threads)).
 - Any error that ends the transaction after eviction still rolls back `sys.modules`: a rejected
   runner `Deferred`, a `BaseException` from the job, or an error in the owner block after it.
-- The recording finder is removed in a `finally`, also when the job raises.
+- The rollback runs only after the job has ended, which the runner contract gives. The
+  `ImportRunner` docstring states that contract.
+- The recording finder is removed in a `finally`, also when the job raises. Install and
+  removal bind a new `sys.meta_path` list; they never change the list in place.
 
 ## Integration
 
@@ -172,8 +219,15 @@ docs/
 
 ## Testing
 
-- ✅ The existing reconcile tests pass with the inline runner and with a thread-pool runner.
-  Parametrize the cases that check `sys.modules` after an abort and after a rollback.
+- ✅ A module that another thread imports during an inline job (module code starts that thread
+  and joins it with a timeout) stays loaded after an abort and after a rollback. The test
+  fails with the `sys.modules` difference.
+- ✅ The existing reconcile tests pass with the inline runner and with the thread runner fake.
+  Parametrize the cases that check `sys.modules` after an abort and after a rollback (for
+  example `test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were` and
+  `test_a_unit_that_fails_to_import_or_exports_no_component_is_aborted`). The fake and the
+  wait (`ImmediateScheduler.serve`) are in `tests/hmr_fixtures.py`, so a case changes only by
+  its parameter.
 - ✅ A worker runner: owner steps run while the job waits (`divergence("hmr-import-thread")`,
   `contract("REG-WELLFORMED")`)
 - ✅ A module that the owner thread imports during the job stays loaded after an abort and
@@ -182,7 +236,11 @@ docs/
   `WRONG_THREAD`
 - ✅ A runner `Deferred` that rejects rolls back `sys.modules` and rejects the transaction
 - ✅ A `reconcile` call from an owner step during the job waits, and is not a nested call
-- ✅ Every thread test joins with a timeout and asserts that the join completed
+- ✅ A fiber of a stale component that an owner step disposes during the job does not stop
+  the transaction, and a fiber that an owner step creates during the job moves
+- ✅ A dispose of `Hmr` during the job: a second `Hmr` cannot start until the transaction ends
+- ✅ Every thread test joins with a timeout and asserts that the join completed. Tests use
+  `threading.Thread`, not `ThreadPoolExecutor`, which cannot be joined with a timeout
 - ✅ `uv run pytest`, `uv run ruff check .`, and `uv run ruff format --check .` are clean, and the
   full suite has no unmarked slow tests
 
@@ -191,7 +249,11 @@ docs/
 - **Docstrings**:
   - `Hmr` documents `run_imports`, and `reconcile` replaces its "Blocking" sentence with the
     runner rule and an `!!! warning` for the risks.
-  - `ImportRunner` gets a docstring with the thread-pool example.
+  - `reconcile` states which modules a rollback or an abort removes: the modules that the
+    import system found for the transaction's imports (see
+    [Loaded-module attribution](#loaded-module-attribution-decision-2)).
+  - `Hmr` states that a dispose waits for the running transaction.
+  - `ImportRunner` gets a docstring with the thread-pool example and the runner contract.
   - The `_apply` docstring states the two owner blocks and the one `await`.
 - **User guide**: in "Reload modules", change the **Blocking** rule, add the runner example,
   and list the risks.
@@ -211,24 +273,52 @@ docs/
 ### Increment 1: Split the transaction and record loaded modules
 
 **Goal**: `_apply` runs the import job between two owner blocks, with the default inline
-runner. A recording finder gives `item.loaded` and the rollback set. Behavior does not change.
+runner. A recording finder gives `item.loaded` and the rollback set. The behavior changes only
+by the approved attribution rule.
 
 **Files**: `hmr/_service.py` (~80), `hmr/_modules.py` (~50), `test_hmr_reconcile.py` (~40)
 
 **Validation**: `uv run pytest tests/test_hmr_reconcile.py tests/test_hmr_contract.py
-tests/test_hmr.py`, and an interactive reload in `uv run python` that gives the same result as
-before
+tests/test_hmr.py tests/test_hmr_watch.py`, and an interactive reload in `uv run python` that
+gives the same result as before
 
-**Docs**: the `_apply` and `Backup.rollback` docstrings
+**Docs**: the `_apply`, `Backup.rollback`, and `reconcile` docstrings (the attribution rule)
 
-**Status**: ⏳ Not started
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `hmr/_modules.py`: `ImportRecorder` is a `MetaPathFinder` that records the names that the import system looks up on the thread that entered `recording()`, and finds nothing; `recording()` binds a new `sys.meta_path` list at install and at removal (in a `finally`)
+- `hmr/_modules.py`: `Backup.rollback(loaded)` removes the names of `loaded` that `sys.modules` holds, and then restores every evicted module that `loaded` does not name
+- `hmr/_service.py`: the module function `_import_stale(stale, accepted, recorder)` is the import job: it imports the entries of each item inside `recorder.recording()`, stores `item.value` or `item.error`, and sets `item.loaded` from the recorded names (in `sys.modules`, not `accepted`); it makes no registry, context, or logger call
+- `hmr/_service.py`: `Hmr._check(item)` runs after the job: the registry check, `_holds_other_value`, and the "failed to import" warning; it replaces `Hmr._import`
+- `hmr/_service.py`: `_apply` calls the job and then the checks; an error that ends the transaction calls `backup.rollback` with the recorded names that are not `accepted`
+- `hmr/_service.py`: `_Stale.value` holds the value that the job read; `_Stale.replacement` gets it after the check
+- `hmr/_service.py`: the `_apply` and `reconcile` docstrings state the job and the attribution rule
+
+**Tests**:
+
+- `test_hmr_reconcile.py`: `test_a_module_that_the_import_system_did_not_find_for_the_imports_stays_loaded`, parametrized over the bystander (another thread imports it, or module code puts it into `sys.modules`) and over the end (an abort, a rollback); it also asserts that `sys.meta_path` is as it was; three of the four cases fail against the original code, and the fourth records the scope rule
+- `test_hmr_reconcile.py`: `test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were` loads a module for the first time in the job, so a rollback that removes the recorded modules is tested; it also asserts `sys.meta_path`
+- 2004 passed in the full suite; 213 of them in `test_hmr_reconcile.py`, `test_hmr_contract.py`, `test_hmr.py`, `test_hmr_watch.py`, `test_docstrings.py`, and `test_conformance.py`; `ruff check` and `ruff format --check` are clean
+
+**Deviations**:
+
+- `_apply` stays synchronous and calls `_import_stale` directly, with no runner: Increment 2 adds `run_imports`, the `await`, and the second owner block, so this increment adds no indirection that has only one implementation
+- `_apply` passes the recorded names without the accepted modules to `Backup.rollback`: the job imports each accepted module again, so the finder records it, and a rollback that removed it would not put the old module back
+- `_Stale` has a new field `value`, because the job reads the new value and the owner-thread check decides whether it becomes `replacement`
+
+**Manual validation**:
+
+- In `uv run python`, a reload of a plugin changed `v1` to `v2` and moved its fiber; a reload whose module code starts a thread that imports another module, and then raises, aborted the unit, kept `v2`, kept the module of the thread in `sys.modules`, and left the original first finder in `sys.meta_path`
 
 ### Increment 2: Import runner
 
 **Goal**: `Hmr(..., run_imports=...)` runs the job on a host thread while owner steps continue
 
-**Files**: `hmr/_service.py` (~30), `hmr/__init__.py` (~2), `test_hmr_thread.py` (~200),
-`user_guide.md` (~30), `architecture.md` (~1), `ledger.toml` (notes)
+**Files**: `hmr/_service.py` (~40), `hmr/__init__.py` (~2), `hmr_fixtures.py` (~30),
+`test_hmr_reconcile.py` (~20), `test_hmr_thread.py` (~200), `user_guide.md` (~30),
+`architecture.md` (~1), `ledger.toml` (notes)
 
 **Validation**: In `uv run python`, with `FramePumpScheduler` and a `ThreadPoolExecutor`
 runner, reconcile a plugin whose import waits on an event, call `pump()` and see that the

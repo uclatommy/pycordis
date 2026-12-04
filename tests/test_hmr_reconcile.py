@@ -611,6 +611,7 @@ def test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were(
         ),
     )
     module = __import__("rb_entry")
+    plugins.write("rb_fresh.py", "value = 1\n")
     helper = sys.modules["rb_helper"]
     fiber = root.use(module.apply)
     old = set(sys.modules.values())
@@ -628,19 +629,85 @@ def test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were(
     request.addfinalizer(root.use(HostHmr, config).dispose)
     hmr: Hmr = root.get("hmr")
     before = dict(sys.modules)
-    source = "import rb_helper\nvalue = 2\n"
+    finders = list(sys.meta_path)
+    # the new source loads `rb_fresh` for the first time, and the rollback removes it
+    source = "import rb_helper\nimport rb_fresh\nvalue = 2\n"
     if failure == "interrupt":
-        source = "raise KeyboardInterrupt\n"
+        source = "import rb_fresh\nraise KeyboardInterrupt\n"
     changed = plugins.write("rb_helper.py", source)
 
     with pytest.raises(ValueError if failure == "graph" else KeyboardInterrupt):
         hmr.reconcile(lambda: [changed, entry]).result()
 
     assert sys.modules == before
+    assert "rb_fresh" not in sys.modules
+    assert sys.meta_path == finders
     assert sys.modules["rb_entry"] is module
     assert sys.modules["rb_helper"] is helper
     assert fiber.state is FiberState.ACTIVE
     assert root.bail("reconcile/rb") == "v1"
+
+
+BYSTANDERS = {
+    # another thread imports the module while the imports run
+    "other-thread": """
+        thread = threading.Thread(target=__import__, args=("bystander",))
+        thread.start()
+        thread.join(timeout=5)
+        STATS["joined"] = not thread.is_alive()
+    """,
+    # the module code puts a module into `sys.modules` itself
+    "by-hand": """
+        sys.modules["bystander"] = ModuleType("bystander")
+        STATS["joined"] = True
+    """,
+}
+
+
+@pytest.mark.parametrize("raised", ["RuntimeError", "KeyboardInterrupt"])
+@pytest.mark.parametrize("bystander", BYSTANDERS)
+def test_a_module_that_the_import_system_did_not_find_for_the_imports_stays_loaded(
+    env: Env,
+    stats: dict[str, Any],
+    request: pytest.FixtureRequest,
+    bystander: str,
+    raised: str,
+) -> None:
+    # a module without a file is not one of the plugin modules that the fixture removes
+    request.addfinalizer(lambda: sys.modules.pop("bystander", None))
+    env.write("dep", "value = 'v1'\n")
+    env.load("entry", "import dep\n" + component("entry", "v1"))
+    env.write("bystander", "import dep\n")
+    env.reload()
+    dep = sys.modules["dep"]
+    finders = list(sys.meta_path)
+
+    # an `import bystander` links against the new `dep`, which does not stay
+    source = (
+        textwrap.dedent("""
+        import sys
+        import threading
+        from types import ModuleType
+
+        import dep
+        from hmr_fixtures import STATS
+        """)
+        + textwrap.dedent(BYSTANDERS[bystander])
+        + f'\nraise {raised}("entry failed")\n'
+    )
+    paths = [env.write("dep", "value = 'v2'\n"), env.write("entry", source)]
+    if raised == "RuntimeError":
+        result = env.reload(*paths)
+        assert [abort.modules for abort in result.aborted] == [["dep", "entry"]]
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            env.reload(*paths)
+
+    assert stats["joined"] is True
+    assert "bystander" in sys.modules
+    assert sys.modules["dep"] is dep
+    assert sys.meta_path == finders
+    assert env.answer("entry") == "v1"
 
 
 def test_every_entry_module_of_a_component_imports_again_with_the_implementation(

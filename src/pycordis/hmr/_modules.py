@@ -1,8 +1,11 @@
 """The module table: match files, evict and restore modules, find components."""
 
+import contextlib
+import importlib.abc
 import os
 import sys
-from collections.abc import Collection, Iterable
+import threading
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from types import ModuleType
 from typing import Any
@@ -120,23 +123,66 @@ class Backup:
             if saved.parent is not None and saved.attribute is not None:
                 setattr(saved.parent, name.rpartition(".")[2], saved.attribute)
 
-    def rollback(self, present: Collection[str]) -> None:
-        """Make `sys.modules` hold the modules of `present`, as `evict` found them.
+    def rollback(self, loaded: Collection[str]) -> None:
+        """Remove the modules of `loaded`, and restore the other evicted modules.
 
-        The method removes each module that `sys.modules` holds and `present` does not
-        name, and then restores each evicted module that `present` names, also over a
-        module that took its name. A removed module leaves no attribute on its parent
-        package.
+        `loaded` names the modules that were loaded for the first time after the
+        backup began. The method removes each of them that `sys.modules` holds, and a
+        removed module leaves no attribute on its parent package. Then it restores
+        each evicted module that `loaded` does not name, also over a module that took
+        its name. Every other module of `sys.modules` stays as it is.
         """
         for name in sorted(
-            set(sys.modules) - set(present), key=lambda n: -n.count(".")
+            (name for name in loaded if name in sys.modules),
+            key=lambda n: -n.count("."),
         ):
             module = sys.modules.pop(name)
             parent_name, _, child = name.rpartition(".")
             parent = sys.modules.get(parent_name) if parent_name else None
             if parent is not None and parent.__dict__.get(child) is module:
                 del parent.__dict__[child]
-        self.restore(name for name in self._saved if name in present)
+        self.restore(name for name in self._saved if name not in loaded)
+
+
+class ImportRecorder(importlib.abc.MetaPathFinder):
+    """A finder that records the modules that the import system looks up on one thread.
+
+    Inside `recording`, the recorder is the first finder of `sys.meta_path`. The
+    import system asks the finders only for a module that `sys.modules` does not
+    hold, so each recorded name is a module that an import on the recording thread
+    loaded, or tried to load. The recorder finds no module itself, and the other
+    finders do the import. A lookup on another thread is not recorded, so a module
+    that another thread imports at the same time is not in `names`.
+    """
+
+    def __init__(self) -> None:
+        self.names: list[str] = []
+        """The looked-up names, in the order of the lookups."""
+        self._thread: int | None = None
+
+    @contextlib.contextmanager
+    def recording(self) -> Iterator[None]:
+        """Record the lookups of the calling thread for the duration of the block."""
+        self._thread = threading.get_ident()
+        # A new list, never a change in place: an import on another thread iterates
+        # the list that it read, and a removal in place can make it skip a finder.
+        sys.meta_path = [self, *sys.meta_path]
+        try:
+            yield
+        finally:
+            sys.meta_path = [finder for finder in sys.meta_path if finder is not self]
+            self._thread = None
+
+    def find_spec(
+        self,
+        fullname: str,
+        path: Sequence[str] | None,
+        target: ModuleType | None = None,
+    ) -> None:
+        """Record `fullname` for a lookup on the recording thread, and find nothing."""
+        if threading.get_ident() == self._thread:
+            self.names.append(fullname)
+        return None
 
 
 @dataclass(frozen=True, slots=True)

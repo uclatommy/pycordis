@@ -29,6 +29,7 @@ from pycordis.hmr._graph import (
 from pycordis.hmr._modules import (
     Backup,
     Exporter,
+    ImportRecorder,
     find_components,
     match_roots,
     retry_paths,
@@ -180,7 +181,10 @@ class _Stale:
     """Every place that holds the component."""
     modules: set[str]
     """The closure of the component in the old module graph."""
+    value: object = None
+    """The value that the new entry module holds in the place of the component."""
     replacement: Component | None = None
+    """`value`, after the registry accepted it as a component."""
     error: BaseException | None = None
     skip: SkipReason | None = None
     """Why the component cannot be replaced in place, when it cannot."""
@@ -456,6 +460,14 @@ class Hmr(Service):
         for the first time, and rejects with that error. An `Exception` from the import
         of a component is not such an error: it aborts that component only.
 
+        The modules that the transaction loaded are the modules that the import system
+        found for its imports, on the thread that runs them. Only these modules are
+        removed by a rollback, or by an abort when they ran against a module that comes
+        back. These modules stay loaded: a module that another thread imports while the
+        transaction imports, a module that module code puts into `sys.modules` itself or
+        that a finder which module code puts first in `sys.meta_path` finds, and a
+        module that the host `graph` function imports.
+
         The import of a module runs on the owner thread and blocks it until the import
         ends.
 
@@ -538,6 +550,11 @@ class Hmr(Service):
         """Run stages 1 and 2, record the skips and aborts, and return the moved fibers.
 
         The method changes only `sys.modules` and the registry, so it has no `await`.
+        It evicts the accepted modules, runs the import job (`_import_stale`), and
+        then checks each new value against the registry, partitions the components
+        into units, restores the kept units, and replaces the committed components.
+        The job touches only `importlib`, `sys.modules`, and the stale items; every
+        registry, context, and logger call is outside it.
         """
         old = self._edges.snapshot()
         changed = self._classify(match_roots(roots, old), result)
@@ -550,15 +567,16 @@ class Hmr(Service):
             self._logger.debug("evict %s (no dependent component)", name)
 
         backup = Backup()
-        present = set(sys.modules)
+        recorder = ImportRecorder()
         # an error that ends the transaction here puts every module back, so that the
         # transaction commits or leaves `sys.modules` as it was
         try:
             backup.evict(accepted)
             importlib.invalidate_caches()
             retained = set(sys.modules)
+            _import_stale(stale, accepted, recorder)
             for item in stale:
-                self._import(item, accepted)
+                self._check(item)
 
             # the new graph is read once, before any module comes back
             new = self._edges.peek(backup.unloaded())
@@ -588,7 +606,7 @@ class Hmr(Service):
                     backup.evict([name])
             backup.restore(restored)
         except BaseException:
-            backup.rollback(present)
+            backup.rollback({n for n in recorder.names if n not in accepted})
             raise
 
         for unit in aborted:
@@ -625,32 +643,24 @@ class Hmr(Service):
             for exporters in find_components(loaded, self.ctx._registry).values()
         ]
 
-    def _import(self, item: _Stale, accepted: set[str]) -> None:
-        """Import the new modules of a component, and check its new value."""
-        before = set(sys.modules)
-        try:
-            for name in item.entries[1:]:
-                importlib.import_module(name)
-            module = importlib.import_module(item.entry.module)
-            value = item.entry.read(module)
-            if self.ctx._registry.resolve(value) is None:  # type: ignore[arg-type]
-                raise CordisError(
+    def _check(self, item: _Stale) -> None:
+        """Check the new value of an imported component, and log a failed import."""
+        registry = self.ctx._registry
+        value = item.value
+        if item.error is None:
+            if registry.resolve(value) is None:  # type: ignore[arg-type]
+                item.error = CordisError(
                     f"invalid component at {item.entry.module}, expect function or "
                     f'object with an "apply" method, received {type(value).__name__}'
                 )
-            item.replacement = value  # type: ignore[assignment]
-            if _holds_other_value(item, value, self.ctx._registry):  # type: ignore[arg-type]
-                item.skip = SkipReason.AMBIGUOUS_EXPORT
-        except Exception as error:
+            else:
+                item.replacement = value  # type: ignore[assignment]
+                if _holds_other_value(item, value, registry):  # type: ignore[arg-type]
+                    item.skip = SkipReason.AMBIGUOUS_EXPORT
+        if item.error is not None:
             self._logger.warning(
-                "failed to import %s", item.entry.module, exc_info=error
+                "failed to import %s", item.entry.module, exc_info=item.error
             )
-            item.error = error
-        item.loaded = [
-            name
-            for name in list(sys.modules)
-            if name not in before and name not in accepted
-        ]
 
     @staticmethod
     def _adopt_unowned(
@@ -710,6 +720,34 @@ def _is_extension(name: str) -> bool:
     return file is not None and file.endswith(
         tuple(importlib.machinery.EXTENSION_SUFFIXES)
     )
+
+
+def _import_stale(
+    stale: list[_Stale], accepted: set[str], recorder: ImportRecorder
+) -> None:
+    """Import the new modules of each stale component, and read its new value.
+
+    The job touches only `importlib`, `sys.modules`, and the items. An `Exception`
+    from the import of a component is the `error` of its item, and the job goes on
+    with the next item; any other error ends the job. Each item's `loaded` gets the
+    modules that its import looked up through `recorder`, that `sys.modules` holds,
+    and that are not `accepted`.
+    """
+    with recorder.recording():
+        for item in stale:
+            start = len(recorder.names)
+            try:
+                for name in item.entries[1:]:
+                    importlib.import_module(name)
+                module = importlib.import_module(item.entry.module)
+                item.value = item.entry.read(module)
+            except Exception as error:
+                item.error = error
+            item.loaded = [
+                name
+                for name in dict.fromkeys(recorder.names[start:])
+                if name in sys.modules and name not in accepted
+            ]
 
 
 def _holds_other_value(
