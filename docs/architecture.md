@@ -83,6 +83,20 @@ core, and no core module imports it.
 | `index.ts` | `_service.py` (the service and the transaction), `_graph.py` (the module graph, the edge cache, the closure), `_modules.py` (the match of files, eviction, component discovery) |
 | `runtime/*.ts`, `error.ts` (Node module-loader internals) | Not ported |
 
+The upstream packages `fs` and `fs-node` map to the public module `pycordis.fs` and its optional
+module `pycordis.fs.watchdog`. They are not part of the core, and no core module imports them.
+Only `pycordis.fs.watchdog` imports the `watchdog` package, which the extra
+`pycordis2[watchdog]` installs.
+
+| Upstream | pycordis (`src/pycordis/fs/`) |
+|---|---|
+| `fs/src/index.ts` (`Fs`, `BaseFs`) | `_service.py` (`FsService`, `BaseProvider`, `ProviderConfig`, the mounts and the reroute) |
+| `fs/src/watcher.ts` | `_watcher.py` (`Watcher`, `WatchSink`, `WatchOptions`, `WatchFilter`) |
+| `fs/src/error.ts` | `_errors.py` (`FsError`) |
+| `fs-node/src/watcher.ts` (`toPredicate`) | `_filter.py` (`compile_filter`) |
+| `fs-node/src/watcher.ts` (`watchPath`), `fs-node/src/index.ts` (`NodeFs.watch`) | `watchdog.py` (`WatchdogProvider`, `WatchdogConfig`) |
+| The file operations of `fs` and `fs-node` | Not ported (`fs-files`) |
+
 ## Semantic Contract
 
 Each row is a guarantee that pycordis keeps. The ID is stable: tests refer to it with
