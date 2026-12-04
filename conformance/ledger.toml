@@ -4573,6 +4573,7 @@ status = "adapted"
 target = "pycordis.hmr.accepted_modules"
 hash = "843d9eb554dc9970cff59c364c9e2dbcdb371d252ca5eb78277263e39d756c05"
 divergence = "hmr-modules"
+note = "`hmr-import-thread` also applies: `accepted_modules` runs on the owner thread, before the import stage that `run_imports` can move to another thread."
 
 [items."hmr/src/index.ts:Hmr._discover"]
 status = "adapted"
@@ -4608,6 +4609,7 @@ status = "adapted"
 target = "pycordis.hmr._service.Hmr._apply"
 hash = "c1a73784ce99086ca6ea7bb6e080eade4dbf2c92a4eaff98c35085cc2b4bfa6d"
 divergence = "hmr-modules"
+note = "`hmr-import-thread` also applies: `Hmr._apply` runs the import stage through `run_imports`, which can run it on another thread, and every registry change stays in an owner-thread step."
 
 [items."hmr/src/index.ts:Hmr._relative"]
 status = "not-applicable"

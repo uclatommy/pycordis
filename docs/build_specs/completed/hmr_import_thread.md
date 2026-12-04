@@ -1,7 +1,7 @@
 # Build Spec: Hmr Import Off the Owner Thread
 
-**Status**: 📋 Ready — the maintainer approved the [Decisions](#decisions); spec 2 of 2 (see
-[Dependencies](#dependencies))
+**Status**: ✅ Completed — both increments done on `feature/hmr-import-thread`; the pull request is not open
+yet; spec 2 of 2 (see [Dependencies](#dependencies)). The release level is a patch (Decision 4).
 
 **Reference**: [#26 Let `Hmr` import modules off the owner thread](https://github.com/uclatommy/pycordis/issues/26)
 
@@ -264,7 +264,7 @@ conformance/
 
 - **Required**: none. The thread rules of `EdgeCache`, `closure`, and `accepted_modules` are
   already documented.
-- **Spec 1 of 2**: [File Watch Service](completed/file_watch.md) adds `HmrConfig.watch` and does not
+- **Spec 1 of 2**: [File Watch Service](file_watch.md) adds `HmrConfig.watch` and does not
   change `_apply`. Either order works. This spec goes second because the issue that asks for it
   has a low priority.
 
@@ -327,7 +327,43 @@ owner steps run, then set the event and see the fiber move
 **Docs**: the `Hmr`, `reconcile`, and `ImportRunner` docstrings; the user guide; the
 divergence row
 
-**Status**: ⏳ Not started
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `hmr/_service.py`: `ImportRunner` is a type alias with an attribute docstring (the thread-pool example and the runner contract); `Hmr(ctx, config=None, *, graph=None, run_imports=None)` stores the runner, and the default `_run_inline` calls the job on the owner thread
+- `hmr/_service.py`: `Hmr._apply` is a coroutine with two owner blocks and one `await` of the runner `Deferred`, which only a runner that returns one makes; one `try` covers both blocks and the `await`, so a rejected `Deferred` or any error rolls back `sys.modules`
+- `hmr/_service.py`: `_apply` takes the `_Running` and sets `inside` for the owner blocks only; `_transaction` awaits `_apply`
+- `hmr/_service.py`: the `cordis_init` disposer is `Hmr._release`; it returns a `Deferred` that completes after the last queued transaction, and clears `Hmr._active` then
+- `hmr/_service.py`: the `Hmr` and `reconcile` docstrings state the runner rule, the dispose wait, and the risks (`!!! warning`)
+- `hmr/__init__.py`: exports `ImportRunner`
+- `tests/hmr_fixtures.py`: `ThreadRunner` (a `threading.Thread` for each job, `join` with a timeout), `settle` (`ImmediateScheduler.serve`), `hmr_class`, and the `import_runner` fixture, which a test parametrizes with `indirect=True` over `RUNNERS`
+- `tests/test_hmr_reconcile.py`: `Env.reload` waits with `settle`; the abort, rollback, and bystander cases run with the inline runner and the thread runner
+- `tests/test_hmr_thread.py`: the thread tests (see **Tests**)
+- `docs/user_guide.md`: the **Blocking** rule, the **Rollback** rule, and the section "Import on another thread" with the example and the risks
+- `docs/architecture.md`: the `hmr-import-thread` row
+- `conformance/ledger.toml`: a `note` on `Hmr._reconcile` and on `Hmr._analyze`
+
+**Tests**:
+
+- `test_hmr_thread.py`: `test_owner_steps_run_while_the_import_waits_on_another_thread` (`FramePumpScheduler`; carries `divergence("hmr-import-thread")` and `contract("REG-WELLFORMED")`)
+- `test_hmr_thread.py`: `test_a_module_that_the_owner_thread_imports_during_the_job_stays_loaded`, over an abort and a runner `Deferred` that rejects after its job (rejects the transaction and rolls back `sys.modules`)
+- `test_hmr_thread.py`: `test_a_runner_that_never_starts_the_job_rejects_and_the_modules_are_as_they_were` (a runner `Deferred` that rejects before the job starts; the next transaction runs)
+- `test_hmr_thread.py`: `test_module_code_that_calls_the_context_on_the_worker_aborts_its_unit`
+- `test_hmr_thread.py`: `test_a_reconcile_call_from_an_owner_step_during_the_job_waits_for_the_transaction`
+- `test_hmr_thread.py`: `test_an_owner_step_can_dispose_and_create_fibers_of_the_stale_component_meanwhile`
+- `test_hmr_thread.py`: `test_a_dispose_of_hmr_during_the_job_keeps_the_place_until_the_transaction_ends` (also with a transaction queued behind the running one)
+- `test_hmr_reconcile.py`: `test_a_call_from_module_code_during_the_import_rejects` (the inline job runs with `inside` set)
+- A disposer that clears the place at once or waits only for the first transaction, a rollback set that is the `sys.modules` difference, and a job that runs without `inside`, each make the matching test fail
+- 2021 passed in the full suite, with no unmarked slow tests; 232 of them in `test_hmr_reconcile.py`, `test_hmr_contract.py`, `test_hmr.py`, `test_hmr_watch.py`, `test_hmr_thread.py`, `test_docstrings.py`, `test_conformance.py`, and `test_doc_examples.py`; `ruff check` and `ruff format --check` are clean
+
+**Deviations**:
+
+- `_apply` has a third `with running.synchronous()` block after the `try`: the abort, skip, and replace code must not roll `sys.modules` back, so it stays outside the `try`, and the `await` is still the only split
+- `_apply` creates `backup`, `recorder`, and an empty `accepted` before the `try`, so that one rollback covers an error in the first block, in the `await`, and in the second block; a rollback with no evicted module changes nothing
+- The disposer waits for the last queued transaction (`Hmr._tail`), not only for the running one, so that a queued transaction cannot start after the place is free
+- The `import_runner` fixture is parametrized for the three `sys.modules` cases only; the other `test_hmr_reconcile.py` cases keep the default runner
+
 
 ## Code Standards
 

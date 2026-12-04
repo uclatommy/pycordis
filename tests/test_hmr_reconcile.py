@@ -10,7 +10,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from hmr_fixtures import PluginDir
+from hmr_fixtures import RUNNERS, PluginDir, ThreadRunner, hmr_class, settle
 
 from pycordis.context import Context
 from pycordis.deferred import Deferred
@@ -32,10 +32,16 @@ def component(name: str, value: str, body: str = "") -> str:
 class Env:
     """A root context with `Hmr` over a plugin directory."""
 
-    def __init__(self, ctx: Context, plugins: PluginDir, config: HmrConfig) -> None:
+    def __init__(
+        self,
+        ctx: Context,
+        plugins: PluginDir,
+        config: HmrConfig,
+        run_imports: ThreadRunner | None = None,
+    ) -> None:
         self.ctx = ctx
         self.plugins = plugins
-        self.fiber = ctx.use(Hmr, config)
+        self.fiber = ctx.use(hmr_class(run_imports), config)
         self.hmr: Hmr = ctx.get("hmr")
 
     def path(self, name: str) -> Path:
@@ -51,7 +57,7 @@ class Env:
         return self.ctx.use(module.apply, config)
 
     def reload(self, *paths: Any) -> ReloadResult:
-        return self.hmr.reconcile(lambda: list(paths)).result()
+        return settle(self.ctx.scheduler, self.hmr.reconcile(lambda: list(paths)))
 
     def answer(self, name: str) -> Any:
         return self.ctx.bail(f"reconcile/{name}")
@@ -62,7 +68,10 @@ type MakeEnv = Callable[..., Env]
 
 @pytest.fixture
 def make_env(
-    root: Context, plugins: PluginDir, request: pytest.FixtureRequest
+    root: Context,
+    plugins: PluginDir,
+    request: pytest.FixtureRequest,
+    import_runner: ThreadRunner | None,
 ) -> MakeEnv:
     """Start `Hmr` over the plugin directory; the fixture ends it with the test.
 
@@ -72,7 +81,10 @@ def make_env(
 
     def make(**config: Any) -> Env:
         environment = Env(
-            root, plugins, HmrConfig(scope=(str(plugins.path),), **config)
+            root,
+            plugins,
+            HmrConfig(scope=(str(plugins.path),), **config),
+            import_runner,
         )
         request.addfinalizer(environment.fiber.dispose)
         return environment
@@ -300,6 +312,7 @@ def test_a_changed_module_that_no_component_uses_is_imported_new_on_demand(
     "hmr/reconcile.spec.ts::Hmr.reconcile::does not apply a unit whose module does "
     "not export a component"
 )
+@pytest.mark.parametrize("import_runner", RUNNERS, indirect=True)
 @pytest.mark.parametrize(
     ("broken", "message"),
     [
@@ -595,11 +608,13 @@ def test_a_host_graph_decides_which_modules_reload(
     assert "virtual" in sys.modules
 
 
+@pytest.mark.parametrize("import_runner", RUNNERS, indirect=True)
 @pytest.mark.parametrize("failure", ["graph", "interrupt"])
 def test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were(
     root: Context,
     plugins: PluginDir,
     request: pytest.FixtureRequest,
+    import_runner: ThreadRunner | None,
     failure: str,
 ) -> None:
     plugins.write("rb_helper.py", "value = 1\n")
@@ -623,7 +638,7 @@ def test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were(
 
     class HostHmr(Hmr):
         def __init__(self, ctx: Context, config: HmrConfig | None = None) -> None:
-            super().__init__(ctx, config, graph=graph)
+            super().__init__(ctx, config, graph=graph, run_imports=import_runner)
 
     config = HmrConfig(scope=(str(plugins.path),))
     request.addfinalizer(root.use(HostHmr, config).dispose)
@@ -637,7 +652,7 @@ def test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were(
     changed = plugins.write("rb_helper.py", source)
 
     with pytest.raises(ValueError if failure == "graph" else KeyboardInterrupt):
-        hmr.reconcile(lambda: [changed, entry]).result()
+        settle(root.scheduler, hmr.reconcile(lambda: [changed, entry]))
 
     assert sys.modules == before
     assert "rb_fresh" not in sys.modules
@@ -664,6 +679,7 @@ BYSTANDERS = {
 }
 
 
+@pytest.mark.parametrize("import_runner", RUNNERS, indirect=True)
 @pytest.mark.parametrize("raised", ["RuntimeError", "KeyboardInterrupt"])
 @pytest.mark.parametrize("bystander", BYSTANDERS)
 def test_a_module_that_the_import_system_did_not_find_for_the_imports_stays_loaded(
@@ -1098,6 +1114,22 @@ def test_a_call_from_the_changes_callback_rejects_and_a_later_call_waits(
     first.result()
     second.result()
     assert order == ["second"]
+
+
+def test_a_call_from_module_code_during_the_import_rejects(
+    env: Env, stats: dict[str, Any]
+) -> None:
+    stats["hmr"] = env.hmr
+    env.load("importing", component("importing", "v1"))
+    call = "STATS['nested'] = STATS['hmr'].reconcile(lambda: [])\n"
+
+    result = env.reload(env.write("importing", component("importing", "v2") + call))
+
+    assert len(result.settled) == 1
+    with pytest.raises(
+        CordisError, match="cannot start a transaction inside another transaction"
+    ):
+        stats["nested"].result()
 
 
 NESTED = """

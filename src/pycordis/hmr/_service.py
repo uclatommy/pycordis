@@ -1,6 +1,7 @@
 """The `Hmr` service: a transaction that reloads modules and moves component fibers."""
 
 import contextlib
+import functools
 import importlib
 import importlib.machinery
 import json
@@ -14,7 +15,7 @@ from typing import Any, ClassVar
 from pycordis.context import Context
 from pycordis.deferred import Deferred
 from pycordis.errors import CordisError
-from pycordis.fiber import Fiber
+from pycordis.fiber import Disposer, Fiber
 from pycordis.hmr._graph import (
     EdgeCache,
     ModuleGraph,
@@ -43,6 +44,29 @@ from pycordis.traceable import Exposure
 type Changes = Callable[
     [], Iterable[str | os.PathLike[str]] | Deferred[Iterable[str | os.PathLike[str]]]
 ]
+
+type ImportRunner = Callable[[Callable[[], None]], Deferred[None] | None]
+"""A function that runs the import job of a transaction, on any thread.
+
+`Hmr` calls it with the job, a function that imports the new modules and takes no
+argument. The runner runs the job, and returns `None` when it ran the job before it
+returned. Otherwise it returns a `Deferred` that completes after the job has returned or
+raised, or when the job will never start. The `Deferred` rejects with the error that the
+job raised. `Hmr` rolls the modules back only after the `Deferred` completes, so a
+`Deferred` that completes while the job still imports breaks the rollback.
+
+The job touches only `sys.modules` and the import system, so it can run on a worker
+thread while the owner thread goes on with other steps. Everything else in the
+transaction runs on the owner thread.
+
+Examples:
+    ```python
+    >>> from concurrent.futures import ThreadPoolExecutor
+    >>> pool = ThreadPoolExecutor(max_workers=1)
+    >>> run_imports: ImportRunner = lambda job: Deferred.from_future(pool.submit(job))
+    >>> pool.shutdown()
+    ```
+"""
 
 
 class SkipReason(StrEnum):
@@ -333,7 +357,11 @@ class Hmr(Service):
 
     Only one `Hmr` is active in a process, because `sys.modules` belongs to the
     process. A second one fails at start with `CordisError`, and can start after the
-    first is disposed.
+    first is disposed. A dispose waits for the running transaction, so that a second
+    `Hmr` never changes `sys.modules` while an import of the first one runs.
+
+    The import stage of a transaction runs on the owner thread, and blocks it, unless
+    `run_imports` runs it elsewhere (see `ImportRunner`).
 
     !!! warning "Host limits"
 
@@ -367,6 +395,10 @@ class Hmr(Service):
         config: The `HmrConfig`, or `None` for the default.
         graph: The `ModuleGraph` function that gives the imports of a module. The
             default is `source_graph` over `HmrConfig.scope`.
+        run_imports: The `ImportRunner` that runs the import stage of a transaction.
+            The default runs it at once on the owner thread. A host with a frame loop
+            passes a runner that runs it on another thread, so that the frames go on
+            during a reload.
 
     Raises:
         CordisError: At start, if another `Hmr` is active in the process.
@@ -394,9 +426,11 @@ class Hmr(Service):
         config: HmrConfig | None = None,
         *,
         graph: ModuleGraph | None = None,
+        run_imports: ImportRunner | None = None,
     ) -> None:
         super().__init__(ctx)
         self.config = config or HmrConfig()
+        self._run_imports = run_imports or _run_inline
         self.host_modules: frozenset[str] = self.config.host_modules
         self._scope = tuple(os.path.abspath(entry) for entry in self.config.scope) or (
             os.getcwd(),
@@ -411,8 +445,11 @@ class Hmr(Service):
     def _logger(self) -> Logger:
         return self.ctx.logger("hmr")
 
-    def cordis_init(self) -> Callable[[], None]:
-        """Find the host modules, and take the one active place of the process."""
+    def cordis_init(self) -> Disposer:
+        """Find the host modules, and take the one active place of the process.
+
+        The disposer gives up the place after the last transaction ends.
+        """
         if Hmr._active:
             raise CordisError("another HMR instance is active in this process")
         edges = self._edges.snapshot()
@@ -420,7 +457,25 @@ class Hmr(Service):
         if main is not None and module_file(main) is not None:
             self.host_modules |= closure(["__main__"], edges)
         Hmr._active = True
-        return _release
+        return self._release
+
+    def _release(self) -> Deferred[None] | None:
+        """Give up the one active place of the process when no transaction runs.
+
+        While a transaction runs, its import can change `sys.modules`, so the place
+        stays taken until the last transaction has ended. The result is the `Deferred`
+        that the dispose waits for.
+        """
+        tail = self._tail
+        if tail is None or tail.done():
+            Hmr._active = False
+            return None
+
+        async def wait() -> None:
+            await tail
+            Hmr._active = False
+
+        return spawn(self.ctx.scheduler, wait(), fiber=self.ctx._fiber)
 
     def _start_watch(self, ctx: Context) -> None:
         """Watch the scope directories for as long as this service runs.
@@ -468,8 +523,27 @@ class Hmr(Service):
         that a finder which module code puts first in `sys.meta_path` finds, and a
         module that the host `graph` function imports.
 
-        The import of a module runs on the owner thread and blocks it until the import
-        ends.
+        The import stage runs through the `run_imports` runner of the service. With the
+        default runner, an import runs on the owner thread and blocks it until the
+        import ends. With a runner that runs the job on another thread, the owner
+        thread goes on with its steps, and the transaction continues on the owner
+        thread when the job ends. A call of `reconcile` from such a step waits for the
+        running transaction.
+
+        !!! warning "Imports on another thread"
+
+            - While the job runs, the accepted modules are not in `sys.modules`. Code
+              that the owner thread runs in that time must not import a module of the
+              scope: it gets the new module, and waits for the import lock if the job
+              imports the same module.
+            - Module code that needs the main thread, such as GUI setup or
+              `signal.signal`, fails on a worker thread. The unit aborts, and its old
+              modules come back. Module code that calls a method of a context, a
+              fiber, or a service fails with `WRONG_THREAD` in the same way.
+            - A CPU-bound import slows the frames of the owner thread, because of the
+              global interpreter lock, but it does not stop them.
+            - The host must not run another reloader that changes `sys.modules` while
+              the job runs.
 
         Args:
             changes: A function that returns the changed paths, or a `Deferred` of them.
@@ -533,8 +607,7 @@ class Hmr(Service):
                 produced = await produced
             roots = _roots(produced)
             result = ReloadResult()
-            with running.synchronous():
-                fibers = self._apply(roots, result)
+            fibers = await self._apply(roots, result, running)
             running.moved.update(fibers)
             for fiber in fibers:
                 # the fiber has logged its own failure
@@ -546,79 +619,94 @@ class Hmr(Service):
             self._running = None
             done.resolve(None)
 
-    def _apply(self, roots: set[str], result: ReloadResult) -> list[Fiber]:
+    async def _apply(
+        self, roots: set[str], result: ReloadResult, running: _Running
+    ) -> list[Fiber]:
         """Run stages 1 and 2, record the skips and aborts, and return the moved fibers.
 
-        The method changes only `sys.modules` and the registry, so it has no `await`.
-        It evicts the accepted modules, runs the import job (`_import_stale`), and
-        then checks each new value against the registry, partitions the components
-        into units, restores the kept units, and replaces the committed components.
-        The job touches only `importlib`, `sys.modules`, and the stale items; every
-        registry, context, and logger call is outside it.
-        """
-        old = self._edges.snapshot()
-        changed = self._classify(match_roots(roots, old), result)
-        if not changed:
-            return []
-        accepted = accepted_modules(changed, old, self.host_modules)
-        stale = self._stale_components(accepted, old)
-        owned = set().union(*(item.modules for item in stale))
-        for name in sorted(changed - owned):
-            self._logger.debug("evict %s (no dependent component)", name)
+        The method has two owner blocks and one `await` between them. The first block
+        finds the stale components, evicts the accepted modules, and gives the import
+        job (`_import_stale`) to the runner. When the runner returns a `Deferred`, the
+        method awaits it, and other steps run on the owner thread in the meantime. The
+        second block checks each new value against the registry, partitions the
+        components into units, restores the kept units, and replaces the committed
+        components.
 
-        backup = Backup()
-        recorder = ImportRecorder()
-        # an error that ends the transaction here puts every module back, so that the
+        The job touches only `importlib`, `sys.modules`, and the stale items; every
+        registry, context, and logger call is in an owner block. An error that ends the
+        transaction after the first block, also a rejected runner `Deferred`, rolls
+        `sys.modules` back. The runner contract says that the job has ended by then.
+        """
+        backup, recorder, accepted = Backup(), ImportRecorder(), set[str]()
+        # an error that ends the transaction puts every module back, so that the
         # transaction commits or leaves `sys.modules` as it was
         try:
-            backup.evict(accepted)
-            importlib.invalidate_caches()
-            retained = set(sys.modules)
-            _import_stale(stale, accepted, recorder)
-            for item in stale:
-                self._check(item)
+            with running.synchronous():
+                old = self._edges.snapshot()
+                changed = self._classify(match_roots(roots, old), result)
+                if not changed:
+                    return []
+                accepted = accepted_modules(changed, old, self.host_modules)
+                stale = self._stale_components(accepted, old)
+                owned = set().union(*(item.modules for item in stale))
+                for name in sorted(changed - owned):
+                    self._logger.debug("evict %s (no dependent component)", name)
+                backup.evict(accepted)
+                importlib.invalidate_caches()
+                retained = set(sys.modules)
+                pending = self._run_imports(
+                    functools.partial(_import_stale, stale, accepted, recorder)
+                )
+            if pending is not None:
+                await pending
+            with running.synchronous():
+                for item in stale:
+                    self._check(item)
 
-            # the new graph is read once, before any module comes back
-            new = self._edges.peek(backup.unloaded())
-            units = partition(
-                stale,
-                [
-                    item.modules | closure(item.roots(), new, retained.__contains__)
-                    for item in stale
-                ],
-                accepted,
-            )
-            aborted = [u for u in units if any(i.error is not None for i in u.items)]
-            skipped = [
-                u
-                for u in units
-                if u not in aborted and any(i.skip is not None for i in u.items)
-            ]
-            committed = [u for u in units if u not in aborted and u not in skipped]
-            kept = [*aborted, *skipped]
+                # the new graph is read once, before any module comes back
+                new = self._edges.peek(backup.unloaded())
+                units = partition(
+                    stale,
+                    [
+                        item.modules | closure(item.roots(), new, retained.__contains__)
+                        for item in stale
+                    ],
+                    accepted,
+                )
+                aborted = [
+                    u for u in units if any(i.error is not None for i in u.items)
+                ]
+                skipped = [
+                    u
+                    for u in units
+                    if u not in aborted and any(i.skip is not None for i in u.items)
+                ]
+                committed = [u for u in units if u not in aborted and u not in skipped]
+                kept = [*aborted, *skipped]
 
-            self._adopt_unowned(units, committed, kept, accepted, old)
-            restored = set().union(*(unit.modules for unit in kept))
-            # a module that stage 1 loaded for the first time stays loaded, unless it
-            # ran against the new version of a module that comes back
-            for name in (name for item in stale for name in item.loaded):
-                if closure([name], new, retained.__contains__) & restored:
-                    backup.evict([name])
-            backup.restore(restored)
+                self._adopt_unowned(units, committed, kept, accepted, old)
+                restored = set().union(*(unit.modules for unit in kept))
+                # a module that stage 1 loaded for the first time stays loaded, unless
+                # it ran against the new version of a module that comes back
+                for name in (name for item in stale for name in item.loaded):
+                    if closure([name], new, retained.__contains__) & restored:
+                        backup.evict([name])
+                backup.restore(restored)
         except BaseException:
             backup.rollback({n for n in recorder.names if n not in accepted})
             raise
 
-        for unit in aborted:
-            failure = next(item.error for item in unit.items if item.error is not None)
-            result.aborted.append(Abort(sorted(unit.modules), failure))
-        for unit in skipped:
-            reason = next(item.skip for item in unit.items if item.skip is not None)
-            result.skipped.append(Skip(sorted(unit.modules), reason))
+        with running.synchronous():
+            for unit in aborted:
+                failure = next(i.error for i in unit.items if i.error is not None)
+                result.aborted.append(Abort(sorted(unit.modules), failure))
+            for unit in skipped:
+                reason = next(i.skip for i in unit.items if i.skip is not None)
+                result.skipped.append(Skip(sorted(unit.modules), reason))
 
-        applied = {item for unit in committed for item in unit.items}
-        fibers = self._replace([item for item in stale if item in applied])
-        self._edges.snapshot()
+            applied = {item for unit in committed for item in unit.items}
+            fibers = self._replace([item for item in stale if item in applied])
+            self._edges.snapshot()
         return fibers
 
     def _classify(self, matched: set[str], result: ReloadResult) -> set[str]:
@@ -709,9 +797,9 @@ class Hmr(Service):
         return fibers
 
 
-def _release() -> None:
-    """Give up the one active place of the process."""
-    Hmr._active = False
+def _run_inline(job: Callable[[], None]) -> None:
+    """Run `job` on the calling thread. This is the default `ImportRunner`."""
+    job()
 
 
 def _is_extension(name: str) -> bool:

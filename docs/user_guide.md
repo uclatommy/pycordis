@@ -657,7 +657,13 @@ A reload follows these rules:
   or not at all.
 - **One transaction at a time**: a second call waits for the running one. A call from inside the
   running transaction rejects with `CordisError`.
-- **Blocking**: an import runs on the owner thread and blocks it until the import ends.
+- **Blocking**: an import runs on the owner thread and blocks it until the import ends, unless
+  `run_imports` runs it on another thread (see
+  [Import on another thread](#import-on-another-thread)).
+- **Rollback**: an error that ends the transaction, and an abort, remove only the modules that
+  the import system found for the imports of the transaction, on the thread that ran them. A
+  module that another thread imported, a module that module code put into `sys.modules` by hand,
+  and a module that the host `graph` function imported stay loaded.
 
 The `ReloadResult` has three lists:
 
@@ -688,6 +694,54 @@ These limits apply to every host:
   A component that calls `reconcile` reads `hmr` this way, so it, or an ancestor, must inject
   `hmr`. If a moved fiber waits for a call through another reference, the transaction does not
   end.
+
+### Import on another thread
+
+A host with a frame loop can keep it running while the modules import. `Hmr` takes the keyword
+`run_imports`, an `ImportRunner`: a function that gets the import job and runs it. The job
+imports the new modules and touches only `sys.modules` and the import system. The registry
+check, the partition into units, the restore of the old modules, and `RegistryService.replace`
+stay on the owner thread, in steps of the scheduler, so the registry is well formed after every
+step, also while an import runs. The default runner runs the job at once on the owner thread.
+
+A runner returns `None` when it ran the job before it returned. Otherwise it returns a
+`Deferred` that completes after the job has returned or raised, or when the job will never start.
+The rollback depends on this rule: it must not run while the job imports.
+`Deferred.from_future` gives the `Deferred` of a thread pool:
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+from pycordis import Context, Deferred, FramePumpScheduler
+from pycordis.hmr import Hmr, HmrConfig
+
+pool = ThreadPoolExecutor(max_workers=1)
+
+
+class ThreadedHmr(Hmr):
+    def __init__(self, ctx: Context, config: HmrConfig | None = None) -> None:
+        super().__init__(
+            ctx, config, run_imports=lambda job: Deferred.from_future(pool.submit(job))
+        )
+```
+
+A host that passes the keyword from the `__init__` of a subclass uses the subclass in `ctx.use`.
+The host calls `pump` once for each frame, and the transaction continues on the owner thread in
+the first `pump` call after the job ended. While the job runs, a call of `reconcile` from another
+step waits for the running transaction. A dispose of `Hmr` also waits for it, so another `Hmr`
+cannot start, and change `sys.modules`, while a job imports.
+
+These risks apply to a runner that uses another thread:
+
+- While the job runs, the accepted modules are not in `sys.modules`. Code that the owner thread
+  runs in that time must not import a module of the scope: it gets the new module, and it waits
+  for the import lock if the job imports the same module.
+- Module code that needs the main thread, such as GUI setup or `signal.signal`, fails on a
+  worker thread. The unit aborts, and its old modules come back. Module code that calls a method
+  of a context, a fiber, or a service fails with `WRONG_THREAD` in the same way.
+- A CPU-bound import slows the frames, because of the global interpreter lock, but it does not
+  stop them.
+- The host must not run another reloader that changes `sys.modules` while the job runs.
 
 ### Reload modules with your own loader
 
