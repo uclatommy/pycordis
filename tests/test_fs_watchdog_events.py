@@ -20,6 +20,7 @@ pytest.importorskip("watchdog")
 
 from watchdog.events import (  # noqa: E402
     DirCreatedEvent,
+    DirDeletedEvent,
     DirMovedEvent,
     FileModifiedEvent,
     FileMovedEvent,
@@ -326,6 +327,30 @@ def test_a_schedule_that_does_not_come_off_is_logged(
         rig.finish(end)
 
     assert f"failed to release the watch of {rig.path('ended')}" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "event",
+    [DirDeletedEvent, lambda path: DirMovedEvent(path, "")],
+    ids=["deleted", "moved-to-an-unnamed-destination"],
+)
+def test_a_directory_that_leaves_the_tree_comes_off_the_observer(
+    rig: _Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    event: Callable[[str], FileSystemEvent],
+) -> None:
+    Path(rig.path("pkg")).mkdir()
+    _, handler, _ = rig.watch(rig.dir)
+    released: list[str] = []
+
+    def record(self: object, watch: ObservedWatch) -> None:
+        released.append(watch.path)
+
+    monkeypatch.setattr(watchdog_module.Observer, "unschedule", record)
+    handler.dispatch(event(rig.path("pkg")))
+    rig.advance(WINDOW * 10)
+
+    assert released == [rig.path("pkg")]
 
 
 def test_a_move_of_a_directory_reports_no_change(rig: _Rig) -> None:

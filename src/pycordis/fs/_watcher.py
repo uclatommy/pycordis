@@ -297,8 +297,8 @@ class Watcher:
         self._scheduler.submit(guarded)
 
     def _error(self, error: object) -> None:
-        if self._closed:
-            return
+        # Every caller runs on an open watch: a closed sink delivers nothing, and
+        # `_later` drops its step once the watch has ended.
         hooks = self._hooks["error"]
         if not hooks:
             self._logger.warning(error)

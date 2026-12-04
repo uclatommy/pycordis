@@ -249,25 +249,39 @@ class _Harness:
         return path
 
 
+@pytest.mark.parametrize(
+    "ended_first", [False, True], ids=["live", "ended-before-the-failure"]
+)
 def test_an_observer_that_does_not_start_fails_the_watch_and_ends_the_worker(
-    harness: _Harness,
+    harness: _Harness, ended_first: bool
 ) -> None:
-    """A watch whose observer fails to start gets the error, and can end."""
+    """A watch whose observer fails to start gets the error, and can end. A watch
+    that ended while the observer started gets no error, and its end completes."""
     from unittest.mock import patch
 
     from watchdog.observers import Observer
 
     errors: list[BaseException] = []
+    gate = threading.Event()
 
-    with patch.object(Observer, "start", side_effect=OSError("no observer")):
+    def start() -> None:
+        assert gate.wait(WAIT_SECONDS)
+        raise OSError("no observer")
+
+    with patch.object(Observer, "start", side_effect=start):
         watcher, _ = harness.watch(harness.dir, wait_ready=False)
         watcher.on("error", errors.append)
-        harness.wait_for(lambda: bool(errors))
-        ended = watcher.dispose()
+        if ended_first:
+            ended = watcher.dispose()
+            gate.set()
+        else:
+            gate.set()
+            harness.wait_for(lambda: bool(errors))
+            ended = watcher.dispose()
         assert isinstance(ended, Deferred)
         harness.wait_for(ended.done)
 
-    assert [str(error) for error in errors] == ["no observer"]
+    assert [str(error) for error in errors] == ([] if ended_first else ["no observer"])
     harness.wait_for(lambda: not _worker_threads())
 
 

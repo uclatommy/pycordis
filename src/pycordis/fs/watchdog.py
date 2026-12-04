@@ -42,7 +42,6 @@ try:
     from watchdog.events import (
         FileSystemEvent,
         FileSystemEventHandler,
-        FileSystemMovedEvent,
     )
     from watchdog.observers import Observer
     from watchdog.observers.api import BaseObserver, ObservedWatch
@@ -56,7 +55,7 @@ except ImportError as error:  # pragma: no cover - exercised only without the ex
     class FileSystemEventHandler:  # type: ignore[no-redef]
         """Placeholder that keeps this module importable without the package."""
 
-    FileSystemEvent = FileSystemMovedEvent = object  # type: ignore[assignment,misc]
+    FileSystemEvent = object  # type: ignore[assignment,misc]
     BaseObserver = ObservedWatch = object  # type: ignore[assignment,misc]
 
     Observer = None  # type: ignore[assignment,misc]
@@ -97,7 +96,7 @@ _PER_DIRECTORY_OBSERVER_MODULES = frozenset(
 """The modules of the `watchdog` observers that need one operating-system watch
 for each watched directory."""
 
-_DIRECTORY_CHANGES = frozenset({"created", "deleted", "moved", "renamed"})
+_DIRECTORY_CHANGES = frozenset({"created", "deleted", "moved"})
 """The events of a directory that change the set of directories a watch covers.
 
 An observer reports a new directory with a `created` event or with the
@@ -547,9 +546,9 @@ class _Dispatch(FileSystemEventHandler):
             if kind in _DIRECTORY_CHANGES:
                 self._hand_off_directory(kind, event)
             return
-        if kind == "moved" or kind == "renamed":
+        if kind == "moved":
             self._report(_as_text(event.src_path))
-            self._report(_as_text(event.dest_path))  # type: ignore[attr-defined]
+            self._report(_as_text(event.dest_path))
         elif kind == "modified" or kind == "deleted":
             self._report(_as_text(event.src_path))
 
@@ -570,7 +569,7 @@ class _Dispatch(FileSystemEventHandler):
             self._notify(self._connection, _ADDED, source)
         elif kind == "deleted":
             self._notify(self._connection, _REMOVED, source)
-        elif isinstance(event, FileSystemMovedEvent):
+        else:
             if source:
                 self._notify(self._connection, _REMOVED, source)
             destination = _as_text(event.dest_path)
@@ -879,7 +878,7 @@ class WatchdogProvider(BaseProvider):
             with self._lock:
                 connection.abandoned = True
                 runner = self._runner
-                if runner is None or runner.dead:
+                if runner is None:
                     # The connection ended before a worker served it, or the
                     # worker that served it has ended, so no schedule is left
                     # to release.
@@ -920,7 +919,7 @@ class WatchdogProvider(BaseProvider):
             return
         with self._lock:
             runner = self._runner
-            if runner is None or runner.dead:
+            if runner is None:
                 # No worker serves a watch, so no live connection has a request:
                 # the schedules and the reports of a connection end with its
                 # release, and a request of this kind is no reason to start a
@@ -952,10 +951,14 @@ class WatchdogProvider(BaseProvider):
             return None, True
         return compile_filter(options.filter), False
 
-    def _detach(self, runner: "_Runner") -> None:
-        """Forget a runner that has ended. The caller holds the lock."""
-        if self._runner is runner:
-            self._runner = None
+    def _detach(self) -> None:
+        """Forget the runner, which has ended. The caller holds the lock.
+
+        A runner decides to end and calls this in one locked step, and `_submit`
+        starts a runner only when none is current, so the runner that ends is the
+        current one, and the current runner is always live.
+        """
+        self._runner = None
 
     def _submit(self, command: _Command) -> None:
         """Queue one request, starting a worker when none serves one.
@@ -965,7 +968,7 @@ class WatchdogProvider(BaseProvider):
         the current runner will not read starts a new runner.
         """
         runner = self._runner
-        if runner is None or runner.dead:
+        if runner is None:
             runner = self._runner = _Runner(
                 self._lock, self._detach, self._strategy, self._clock, self._wait
             )
@@ -999,14 +1002,13 @@ class _Runner:
         "_strategy",
         "_wait",
         "_window",
-        "dead",
         "thread",
     )
 
     def __init__(
         self,
         lock: threading.Lock,
-        detach: Callable[["_Runner"], None],
+        detach: Callable[[], None],
         strategy: _Strategy,
         clock: Callable[[], float],
         wait: _Wait,
@@ -1034,7 +1036,6 @@ class _Runner:
         # by their resolved path.
         self._connections: set[_Connection] = set()
         self._scheduled: dict[str, _Scheduled] = {}
-        self.dead = False
         self.thread = threading.Thread(target=self._work, name=WORKER_NAME, daemon=True)
 
     def submit(self, command: _Command) -> None:
@@ -1055,10 +1056,9 @@ class _Runner:
                 if self._connections or not self._commands.empty():
                     continue
                 # Detach inside the same step that finds the queue empty, so a
-                # later request starts a new runner instead of joining a dead
-                # one, and no request is left in a queue nobody reads.
-                self.dead = True
-                self._detach(self)
+                # later request starts a new runner instead of joining one that
+                # has ended, and no request is left in a queue nobody reads.
+                self._detach()
                 break
         # Stopping the observer ends each emitter thread, and watchdog joins an
         # emitter after its last event. So every event the operating system
@@ -1074,8 +1074,7 @@ class _Runner:
         later starts a new runner.
         """
         with self._lock:
-            self.dead = True
-            self._detach(self)
+            self._detach()
         while not self._commands.empty():
             command = self._commands.get_nowait()
             if command.done is not None:
@@ -1115,6 +1114,8 @@ class _Runner:
             # The reports due before this event are sent first, so an event after
             # the window of an earlier one opens a window of its own.
             self._fire(command.at)
+            # The observer can dispatch a change of a connection after the
+            # release of that connection has been served.
             if self.serves(command.connection):
                 self._window.request(command.connection, command.path, command.at)
         elif command.kind == _RELEASE:
