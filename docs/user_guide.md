@@ -447,8 +447,8 @@ A watch resolves its path (an absolute `str` or `os.PathLike`; a relative path r
 `FsError` with the code `InvalidPath`), routes it to the mount with the longest containing
 prefix, and starts the provider watch. It gives a `Watcher`:
 
-- `watch.on("change", listener)` — after each modification of a watched file. The listener
-  takes the path.
+- `watch.on("change", listener)` — after each modification, replacement, or deletion of a
+  watched file. The listener takes the path.
 - `watch.on("ready", listener)` — once, after the provider finished its initial scan. A
   `ready` listener that joins later runs in a later scheduler step.
 - `watch.on("error", listener)` — on a failed listen, or on the error of a `change` or

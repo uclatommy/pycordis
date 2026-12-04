@@ -5985,7 +5985,7 @@ note = "The end closes the sink before the stop call, and an event that is still
 status = "adapted"
 hash = "b8799cf2b3fed965fe973a1139347e8bb8044e5ae6f1523f0c9dbe6baeed7191"
 divergence = "fs-watchdog"
-note = "The connection follows the new link of the same path and reports the path of the watch. Test: `test_a_watched_file_replaced_with_a_link_reports_the_new_watch` in tests/test_fs_node_watch.py."
+note = "The removal of the file is a change, so the watch reports the path it holds. An observer that watches a whole tree also reports a change inside the directory that the new link points to; an observer of one directory per watch does not. Test: `test_a_watched_file_replaced_with_a_link_reports_the_new_watch` in tests/test_fs_node_watch.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::treats a symbolic link to a directory as a directory"]
 status = "adapted"

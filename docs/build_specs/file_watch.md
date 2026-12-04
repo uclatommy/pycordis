@@ -126,12 +126,12 @@ error.
     added file.
   - The provider selects the strategy by the observer class that `watchdog` selects, not by
     `sys.platform`.
-- **Events** (Decision 10): a `FileModifiedEvent` or a `FileMovedEvent` whose path or rename
-  destination reaches the watched path starts one report of the path the watch holds; a
+- **Events** (Decision 10): a `FileModifiedEvent`, a `FileDeletedEvent`, or a `FileMovedEvent`
+  whose path or rename destination reaches the watched path starts one report of the path the
+  watch holds; a
   `DirModifiedEvent` for the watched directory reaches an unfiltered watch, and a directory
   event reaches no filtered watch, because a filter names the entries below the directory. A
-  created, deleted, or closed file event, and a `watchdog` synthetic event, report nothing, as
-  upstream. The report timer holds one report per connection, so a burst of events for one
+  created or closed file event, and a `watchdog` synthetic event, report nothing. The report timer holds one report per connection, so a burst of events for one
   watch gives one `change` (see Decision 1).
 - **Watched file**: a watched path that is not a directory, also a missing path, is watched
   through its directory, with no recursion, and only events of that path are kept. This keeps
@@ -223,9 +223,12 @@ The maintainer accepted Decisions 1–8 and 10–13. Decision 9 is open.
    Versioning rule asks for a patch increment. The unreleased public graph helpers of
    `pycordis.hmr` are also a patch change, so the next release is a patch unless the maintainer
    selects a minor increment.
-10. **Modified files only.** As upstream, a `change` is a modification of a file, or a file
-    replaced through a rename. An added or removed file is not a change. This keeps
-    `fs-watchdog` an adaptation, and `Hmr` does not retry a deleted module file in each batch.
+10. **Modified, replaced, and deleted files.** A `change` is a modification of a file, a file
+    replaced through a rename, or a deleted file. An added file is not a change: its first write
+    is a modification. Linux and Windows report a move out of the watched tree as a deletion, so
+    this rule gives one result on every platform. `Hmr` keeps no retry for a module whose file is
+    gone. The maintainer changed this decision from "modified files only" during the CI
+    remediation of increment 7.
 11. **`WatchdogProvider` is a provider plugin.** It subclasses `BaseProvider`, and its default
     mount is the root of the drive of the working directory. A host on Windows mounts another
     drive with a second instance.
@@ -1032,6 +1035,17 @@ observers
   `RETOUCH_SECONDS` while no report arrives (`retouch=False` for the case that counts reports)
 - `tests/test_hmr_watch.py` — `no_hmr_is_taken` reads `fiber.error`; `start_watch` registers its
   root; the fixture serves each scheduler until the slot is free
+- `src/pycordis/fs/watchdog.py` — a deleted file is a change (the maintainer changed Decision 10);
+  Linux and Windows report a file that moves out of the watched tree as a deletion, so one rule
+  gives one result on every platform; the docstrings state it
+- `src/pycordis/hmr/_modules.py` (`retry_paths`) — a module whose file is gone is not retried, so a
+  deleted module file does not return in each batch
+- `tests/test_fs_node_watch.py` — a deleted file reports the watch of the file and of its directory
+- `tests/test_hmr_watch.py` — a deleted module file is not retried; it fails without the check
+- `tests/test_fs_threading.py`, `docs/user_guide.md` — absolute paths built with `os.path`, because
+  from Python 3.13 a path without a drive is not absolute on Windows
+- `conformance/ledger.toml`, `docs/architecture.md` — the `fs-watchdog` row and the link-replacement
+  note state the deletion rule and the limit of an observer of one directory per watch
 - `GitVersion.yml` — the `feature` branches use the label `alpha`
 - `docs/architecture.md` — the `fs-paths` row states the case rule
 
