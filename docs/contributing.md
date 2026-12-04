@@ -23,9 +23,11 @@ These rules decide every other choice.
   defect. Every intended difference has a row in the
   [divergence table](architecture.md#divergences-from-upstream) with the evidence its kind
   requires. Any other difference is a bug.
-- **No runtime dependencies**: `src/` imports only the standard library. Put a tool that only
-  tests use in the `dev` dependency group, and a tool that only docs use in the `docs` group. A
-  runtime dependency needs a stated reason.
+- **No required runtime dependencies**: `src/` imports only the standard library, except the
+  adapter module of an optional extra, which is the only module that imports the package of
+  the extra. A new extra needs a stated reason and the maintainer's approval. Put a tool that
+  only tests use in the `dev` dependency group, and a tool that only docs use in the `docs`
+  group.
 - **No event loop**: pycordis does not use `asyncio`. A scheduler that the host selects drives the
   lifecycle coroutines on one thread.
 - **Host neutrality**: the library never imports, names, or assumes a host application or GUI
@@ -36,8 +38,9 @@ These rules decide every other choice.
   its scheduler or completing a `Deferred`, per
   [Design Principles](architecture.md#design-principles).
 - **Public API stability**: the public API is what `pycordis/__init__.py` exports, plus the
-  public modules `pycordis.loader`, `pycordis.timer`, and `pycordis.hmr`. Under SemVer `0.x`, a
-  breaking change to it increments the minor version. Internal code changes freely and
+  public modules `pycordis.loader`, `pycordis.timer`, `pycordis.hmr`, `pycordis.fs`, and
+  `pycordis.fs.watchdog`. Under SemVer `0.x`, a breaking change to it increments the minor
+  version. Internal code changes freely and
   its callers move with it, without compatibility wrappers.
 - **Fail fast**: reject bad input with a specific exception, and keep the upstream message text
   where upstream supplies one. Read attributes directly on known types instead of probing with

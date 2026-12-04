@@ -117,9 +117,10 @@ change is reviewed by behavior, not applied as a line diff. To move to a newer r
 ## Release
 
 pycordis uses SemVer `0.x`. The public API is the names that `pycordis/__init__.py` exports and
-the public modules `pycordis.loader`, `pycordis.timer`, and `pycordis.hmr`. A breaking change to
-the public API (a public name, its signature, or its documented behavior) increments the minor
-version; other changes, including a new public name, increment the patch version. GitVersion
+the public modules `pycordis.loader`, `pycordis.timer`, `pycordis.hmr`, `pycordis.fs`, and
+`pycordis.fs.watchdog`. A breaking
+change to the public API (a public name, its signature, or its documented behavior) increments
+the minor version; other changes, including a new public name, increment the patch version. GitVersion
 calculates the version from the branch structure, never from commit messages. `pyproject.toml` keeps the placeholder version `0.0.0`:
 do not edit it, and do not create a version tag by hand.
 

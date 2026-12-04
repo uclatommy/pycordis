@@ -31,10 +31,11 @@ from pycordis.hmr._modules import (
     Exporter,
     find_components,
     match_roots,
+    retry_paths,
 )
 from pycordis.logger import Logger
 from pycordis.registry import Component, RegistryService
-from pycordis.scheduler import owner_thread, start
+from pycordis.scheduler import owner_thread, spawn, start
 from pycordis.service import Service
 from pycordis.traceable import Exposure
 
@@ -116,18 +117,55 @@ class ReloadResult:
 
 
 @dataclass(frozen=True, slots=True)
+class WatchConfig:
+    """The file-watch part of `HmrConfig`.
+
+    With `enabled`, the service watches its scope directories through the `fs`
+    service and reloads the changes that each debounce window collects, so the
+    host needs no call of `Hmr.reconcile`. The watch needs a provider for the `fs`
+    service and one for the `timer` service, and it ends with them and with `Hmr`.
+
+    Examples:
+        ```python
+        >>> HmrConfig(watch=WatchConfig(enabled=True, debounce=0.5)).watch.files
+        ('.', '!**/.*', '!**/__pycache__')
+        ```
+
+    Attributes:
+        enabled: Whether the service starts the watch. With `False`, the host calls
+            `Hmr.reconcile` with the paths it found.
+        files: The glob patterns that say which entry below a scope directory the
+            watch keeps, as the `filter` of `FsService.watch`. A pattern is
+            relative to the watched directory. No watch starts when the tuple is
+            empty.
+        debounce: The quiet time in seconds. A change restarts the wait, and the
+            changes of one wait reload in one transaction.
+    """
+
+    enabled: bool = False
+    files: tuple[str, ...] = (".", "!**/.*", "!**/__pycache__")
+    debounce: float = 0.1
+
+
+@dataclass(frozen=True, slots=True)
 class HmrConfig:
     """The config of `Hmr`.
 
     Attributes:
-        scope: The directories whose modules can reload. An empty tuple means the
-            working directory at the start of the service.
+        scope: The directories whose modules can reload. A relative entry is relative
+            to the working directory at the start of the service. An empty tuple
+            means that working directory. A watch covers these same directories
+            (see `WatchConfig`).
         host_modules: The names of modules that never reload, in addition to the
             modules that the `__main__` module imports.
+        watch: The `WatchConfig` of the optional file watch. By default the service
+            watches nothing, and the host calls `Hmr.reconcile` with the paths it
+            found.
     """
 
     scope: tuple[str, ...] = ()
     host_modules: frozenset[str] = frozenset()
+    watch: WatchConfig = WatchConfig()
 
 
 @dataclass(slots=True, eq=False)
@@ -176,6 +214,91 @@ class _Running:
             self.inside = False
 
 
+class _Watch:
+    """The file watch of `Hmr`: it collects changes and reloads one batch.
+
+    This part runs in its own fiber, which needs the `fs` service for the watches
+    and the `timer` service for the debounce, so it loads once both have a
+    provider and ends with `Hmr`.
+
+    A `change` event adds its path to the batch and restarts the debounce wait.
+    When a wait ends, one transaction reloads the batch: the paths of the changes
+    it collected, and the paths that the batch before it kept. A path stays for a
+    later batch while an aborted unit has a module whose file is that path or lies
+    below it, because that file still holds the code the transaction did not
+    apply; a transaction that rejects keeps its whole batch. The flushes run one
+    after another, each behind the handling of the one before it, so each one sees
+    what that one kept.
+    """
+
+    def __init__(self, hmr: "Hmr", ctx: "Context") -> None:
+        config = hmr.config.watch
+        self._hmr = hmr
+        self._logger = ctx.logger("hmr")
+        self._stashed: set[str] = set()
+        self._retained: set[str] = set()
+        # The end of the last queued flush. Each flush waits for the flushes before
+        # it, so that it sees the paths that the last one kept. The first flush has
+        # nothing to wait for, so this one starts resolved.
+        self._flushing = Deferred.resolved(None)
+        self._send = ctx["debounce"](self._flush_later, config.debounce)
+        for directory in hmr._scope:
+            self._logger.info("watching %s in %s", list(config.files), directory)
+            watch = ctx["fs"].watch(directory, filter=config.files)
+            watch.on("change", self._on_change)
+
+    def _on_change(self, path: str) -> None:
+        self._logger.debug("change detected at %s", path)
+        self._stashed.add(path)
+        self._send()
+
+    def _flush_later(self) -> None:
+        """Add one flush behind the flushes that are already queued."""
+        previous, done = self._flushing, Deferred[None]()
+        self._flushing = done
+
+        async def run() -> None:
+            try:
+                await previous
+                await self._flush()
+            finally:
+                done.resolve(None)
+
+        # The debounce callback can run while a transaction runs its synchronous
+        # part, and `reconcile` rejects a call there. The task starts one step
+        # later, when that part has ended.
+        spawn(self._hmr.ctx.scheduler, run(), fiber=self._hmr.ctx._fiber)
+
+    async def _flush(self) -> None:
+        """Reload one batch, and keep the paths that a later batch needs again."""
+        # Two debounce windows, with the first flush still queued, leave the second
+        # flush with no path of its own. It starts no transaction.
+        if not self._stashed:
+            return
+        batch = self._retained | self._stashed
+        self._retained.clear()
+        self._stashed.clear()
+        try:
+            result = await self._hmr.reconcile(lambda: batch)
+        except Exception as error:  # noqa: BLE001 - the batch is retried, and the reason is reported
+            self._logger.warning(error)
+            self._retained.update(batch)
+            return
+        if result.skipped:
+            self._logger.warning(
+                "skipped changes, which apply after a restart:\n%s",
+                "\n".join(
+                    f"- {name} ({skip.reason})"
+                    for skip in result.skipped
+                    for name in skip.modules
+                ),
+            )
+        # A unit that aborted has its old modules back, so the files that concern
+        # one of them have to be read again by a later transaction.
+        aborted = [name for unit in result.aborted for name in unit.modules]
+        self._retained.update(retry_paths(batch, aborted))
+
+
 class Hmr(Service):
     """The service that reloads changed modules and moves component fibers.
 
@@ -184,6 +307,12 @@ class Hmr(Service):
     them again, and moves the live fibers of the components that they export to the new
     code with `RegistryService.replace`. A fiber keeps its identity, its config, and its
     place in the fiber tree.
+
+    With `HmrConfig.watch` enabled, the service watches its scope directories
+    through the `fs` service and reloads the changes of each debounce window as one
+    transaction, with the `timer` service for the wait. A batch keeps the paths of
+    a unit that aborted, so the next window retries them. Without the watch, the
+    host reports the changes it found with `reconcile`.
 
     A transaction runs in three stages. It imports the new modules and checks each new
     component. Components that share a changed module form one unit, and a unit
@@ -265,10 +394,14 @@ class Hmr(Service):
         super().__init__(ctx)
         self.config = config or HmrConfig()
         self.host_modules: frozenset[str] = self.config.host_modules
-        scope = self.config.scope or (os.getcwd(),)
-        self._edges = EdgeCache(graph or source_graph(scope))
+        self._scope = tuple(os.path.abspath(entry) for entry in self.config.scope) or (
+            os.getcwd(),
+        )
+        self._edges = EdgeCache(graph or source_graph(self._scope))
         self._tail: Deferred[None] | None = None
         self._running: _Running | None = None
+        if self.config.watch.enabled and self.config.watch.files:
+            ctx.inject(["fs", "timer"], self._start_watch)
 
     @property
     def _logger(self) -> Logger:
@@ -284,6 +417,15 @@ class Hmr(Service):
             self.host_modules |= closure(["__main__"], edges)
         Hmr._active = True
         return _release
+
+    def _start_watch(self, ctx: Context) -> None:
+        """Watch the scope directories for as long as this service runs.
+
+        The watches and the debounce timer are effects of the fiber that runs them,
+        so they end with that fiber, and the change listeners that fiber holds keep
+        the batch they collect.
+        """
+        _Watch(self, ctx)
 
     @owner_thread("ctx.scheduler")
     def reconcile(self, changes: Changes) -> Deferred[ReloadResult]:

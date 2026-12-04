@@ -442,11 +442,17 @@ name = "pycordis2"
 version = "0.0.0"
 source = { editable = "." }
 
+[package.optional-dependencies]
+watchdog = [
+    { name = "watchdog" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "ruff" },
+    { name = "watchdog" },
 ]
 docs = [
     { name = "mkdocstrings", extra = ["python"] },
@@ -455,12 +461,15 @@ docs = [
 ]
 
 [package.metadata]
+requires-dist = [{ name = "watchdog", marker = "extra == 'watchdog'", specifier = ">=7.0.0" }]
+provides-extras = ["watchdog"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "pytest", specifier = ">=8.3" },
     { name = "pytest-cov", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.13" },
+    { name = "watchdog", specifier = ">=7.0.0" },
 ]
 docs = [
     { name = "mkdocstrings", extras = ["python"], specifier = ">=0.25.0" },

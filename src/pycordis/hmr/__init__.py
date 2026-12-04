@@ -5,7 +5,9 @@ package to find the loaded modules that the change affects, import them again, a
 replace the components that they export.
 
 Move the components of a running context to the new code with `Hmr`: `Hmr.reconcile`
-takes the changed paths and returns a `ReloadResult`. `source_graph` gives the default
+takes the changed paths and returns a `ReloadResult`. With `HmrConfig.watch` set from
+`WatchConfig`, the service watches its own scope directories through the `fs` service
+and reloads each batch of changes by itself. `source_graph` gives the default
 `ModuleGraph`, the function that lists the modules that a loaded module imports.
 
 Load the modules yourself with the graph helpers. `EdgeCache` keeps the imports of the
@@ -30,6 +32,7 @@ from pycordis.hmr._service import (
     ReloadResult,
     Skip,
     SkipReason,
+    WatchConfig,
 )
 
 __all__ = [
@@ -39,6 +42,7 @@ __all__ = [
     "ReloadResult",
     "Skip",
     "SkipReason",
+    "WatchConfig",
     "EdgeCache",
     "ModuleGraph",
     "accepted_modules",
