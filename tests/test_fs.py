@@ -667,12 +667,31 @@ def test_a_ready_listener_added_later_runs_in_a_later_step() -> None:
     assert calls == 1
 
 
-def test_a_non_pathlike_argument_raises_type_error(fs: FsService) -> None:
-    with pytest.raises(TypeError):
-        fs.resolve(123)  # type: ignore[arg-type]
-
-    with pytest.raises(TypeError):
-        fs.watch(123)  # type: ignore[arg-type]
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [
+        (123, "expected str, bytes or os.PathLike object, not int"),
+        (b"/data/a", "path must be str or os.PathLike\\[str\\], not bytes"),
+    ],
+    ids=["int", "bytes"],
+)
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda fs, path: fs.resolve(path),
+        lambda fs, path: fs.watch(path),
+        lambda fs, path: fs.mount(path, FakeProvider()),
+    ],
+    ids=["resolve", "watch", "mount"],
+)
+def test_a_path_that_is_not_text_raises_type_error(
+    fs: FsService,
+    call: Callable[[FsService, object], object],
+    path: object,
+    message: str,
+) -> None:
+    with pytest.raises(TypeError, match=message):
+        call(fs, path)
 
 
 @pytest.mark.upstream(

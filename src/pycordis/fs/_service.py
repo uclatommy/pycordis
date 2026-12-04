@@ -288,9 +288,14 @@ class FsService(Service):
 
         Raises:
             FsError: With the code `InvalidPath` if the path is not absolute.
-            TypeError: If `path` is neither a string nor a path-like object.
+            TypeError: If `path` is neither a string nor a path-like object
+                that gives a string, such as `bytes`.
         """
         text = os.fspath(path)
+        if not isinstance(text, str):
+            raise TypeError(
+                f"path must be str or os.PathLike[str], not {type(text).__name__}"
+            )
         if not os.path.isabs(text):
             raise FsError(
                 "InvalidPath", text, f"cannot resolve the relative path {text!r}"
