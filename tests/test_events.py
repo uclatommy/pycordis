@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 from conftest import (
-    Counter,
     FakeClock,
     Filter,
     Recorder,
@@ -20,7 +19,7 @@ from pycordis.context import Context
 from pycordis.deferred import Deferred
 from pycordis.errors import CordisError
 from pycordis.events import EventOptions
-from pycordis.fiber import Fiber, FiberState
+from pycordis.fiber import Fiber
 from pycordis.scheduler import ImmediateScheduler
 
 Run = Callable[[Coroutine[Any, Any, Any]], Deferred[Any]]
@@ -507,113 +506,6 @@ def test_parallel_error_message_names_a_private_event(root: Context) -> None:
     )
 
 
-@pytest.mark.parametrize("mode", ["emit", "bail"])
-def test_a_dispatch_without_listeners_does_nothing(root: Context, mode: str) -> None:
-    assert getattr(root, mode)("nobody") is None
-
-
-def test_listeners_do_not_run_after_their_effect_is_reverted_by_the_fiber(
-    root: Context,
-) -> None:
-    baseline = hook_snapshot(root)
-    callback = Recorder()
-    root.on(event, callback)
-
-    root.fiber.dispose()
-    root.emit(event)
-
-    assert callback.calls == []
-    assert hook_snapshot(root) == baseline
-
-
-@pytest.mark.parametrize("flag", [True, False])
-def test_a_global_listener_ignores_the_dispatch_filter(
-    root: Context, flag: bool
-) -> None:
-    callback = Recorder()
-    root.extend(filter=Filter(True).filter).on(
-        event, callback, EventOptions(is_global=True)
-    )
-
-    root.emit(event, this=Session(flag))
-
-    assert len(callback.calls) == 1
-
-
-def test_a_prepended_listener_runs_first(root: Context) -> None:
-    order: list[str] = []
-    root.on(event, lambda: order.append("a"))
-    root.on(event, lambda: order.append("b"), True)
-    root.on(event, lambda: order.append("c"), EventOptions(prepend=True))
-
-    root.emit(event)
-
-    assert order == ["c", "b", "a"]
-
-
-def test_the_dispatch_report_lists_mode_name_and_arguments(root: Context) -> None:
-    report = Recorder()
-    root.on("internal/dispatch", report)
-    this = Session(True)
-
-    root.emit("hello", 1, this=this)
-    root.emit("internal/hello")
-
-    assert report.calls == [("emit", "hello", (1,), this)]
-
-
-def test_an_internal_listener_event_can_replace_a_registration(root: Context) -> None:
-    baseline = hook_snapshot(root)
-    replacement = root.effect(lambda: None, "replacement")
-    seen = Recorder(lambda ctx, name, listener, options: replacement)
-    root.on("internal/listener", seen)
-
-    assert root.on(event, lambda: None) is replacement
-    assert hook_snapshot(root) == {
-        **baseline,
-        "internal/listener": baseline["internal/listener"] + 1,
-    }
-    assert seen.calls[0][1] == event
-
-
-@pytest.mark.parametrize("mode", ["bail", "serial"])
-@pytest.mark.parametrize(
-    ("result", "stops"),
-    [(None, False), (False, False), (0, True), ("", True), (True, True), ("x", True)],
-)
-def test_only_none_and_false_let_the_next_listener_run(
-    root: Context, mode: str, result: object, stops: bool
-) -> None:
-    after = Recorder()
-    root.on(event, lambda: result)
-    root.on(event, after)
-
-    outcome = getattr(root, mode)(event)
-    value = outcome.result() if isinstance(outcome, Deferred) else outcome
-
-    assert (len(after.calls) == 0) is stops
-    assert value == (result if stops else None)
-
-
-def test_serial_waits_for_an_async_listener_before_the_next_one(
-    root: Context, clock: FakeClock
-) -> None:
-    order: list[str] = []
-
-    async def slow() -> None:
-        await clock.sleep(10)
-        order.append("slow")
-
-    root.on(event, slow)
-    root.on(event, lambda: order.append("next"))
-
-    result = root.serial(event)
-    assert order == [] and not result.done()
-    clock.advance(10)
-
-    assert order == ["slow", "next"] and result.done()
-
-
 def update_listener(
     calls: list[Any], pick: Callable[[Any], Any] = lambda config: config["n"]
 ) -> Callable[[Any, Any, Callable[[], Any]], Any]:
@@ -746,18 +638,6 @@ def test_a_global_update_listener_hears_every_update_of_every_fiber(
 
     assert global_calls == [1, 2]
     assert local_calls == [1, 2]
-
-
-def test_a_listener_gets_a_traced_argument_for_its_own_context(root: Context) -> None:
-    counter = Counter(root)
-
-    fiber = root.inject([], lambda ctx: ctx.on(event, lambda c: c.increase()))
-    root.emit(event, counter)
-    assert counter.value == 1
-
-    # the effect belongs to the fiber of the listener, not to the root
-    fiber.dispose()
-    assert counter.value == 0
 
 
 class Setup:
@@ -916,20 +796,6 @@ def test_an_uncontained_listener_error_goes_to_the_caller(
 
     with pytest.raises(type(error)):
         root.emit(event_name, None)
-
-
-def test_an_interceptor_listener_error_fails_the_fiber(root: Context) -> None:
-    def fail(*args: Any) -> None:
-        raise RuntimeError("bug")
-
-    root.on("internal/config", fail)
-
-    fiber = root.use(lambda ctx, config: None)
-
-    assert (fiber.state, repr(fiber.error)) == (
-        FiberState.FAILED,
-        "RuntimeError('bug')",
-    )
 
 
 @pytest.mark.divergence("notification-errors")

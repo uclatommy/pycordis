@@ -1,9 +1,14 @@
 """The module table: match files, evict and restore modules, find components."""
 
+import contextlib
+import importlib.abc
+import itertools
 import os
 import sys
-from collections.abc import Collection, Iterable
+import threading
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from importlib.machinery import ModuleSpec
 from types import ModuleType
 from typing import Any
 
@@ -120,23 +125,117 @@ class Backup:
             if saved.parent is not None and saved.attribute is not None:
                 setattr(saved.parent, name.rpartition(".")[2], saved.attribute)
 
-    def rollback(self, present: Collection[str]) -> None:
-        """Make `sys.modules` hold the modules of `present`, as `evict` found them.
+    def rollback(self, loaded: Collection[str]) -> None:
+        """Remove the modules of `loaded`, and restore the other evicted modules.
 
-        The method removes each module that `sys.modules` holds and `present` does not
-        name, and then restores each evicted module that `present` names, also over a
-        module that took its name. A removed module leaves no attribute on its parent
-        package.
+        `loaded` names the modules that were loaded for the first time after the
+        backup began. The method removes each of them that `sys.modules` holds, and a
+        removed module leaves no attribute on its parent package. Then it restores
+        each evicted module that `loaded` does not name, also over a module that took
+        its name. Every other module of `sys.modules` stays as it is.
         """
         for name in sorted(
-            set(sys.modules) - set(present), key=lambda n: -n.count(".")
+            (name for name in loaded if name in sys.modules),
+            key=lambda n: -n.count("."),
         ):
             module = sys.modules.pop(name)
             parent_name, _, child = name.rpartition(".")
             parent = sys.modules.get(parent_name) if parent_name else None
             if parent is not None and parent.__dict__.get(child) is module:
                 del parent.__dict__[child]
-        self.restore(name for name in self._saved if name in present)
+        self.restore(name for name in self._saved if name not in loaded)
+
+
+class ImportRecorder(importlib.abc.MetaPathFinder):
+    """A finder that reports the modules that imports on one thread created.
+
+    Inside `recording`, the recorder is the first finder of `sys.meta_path`. On the
+    recording thread, `find_spec` asks the finders after it, and returns the first
+    spec that one of them finds, so the import system loads the module as it would
+    without the recorder. The recorder keeps each spec object that it returns. On
+    another thread it finds nothing and keeps nothing.
+
+    A module is loaded by the recording thread when `sys.modules` holds it under the
+    name of one of the kept specs and its `__spec__` is that spec object. A lookup
+    that creates no module, and an import that fails, leave no such module. A module
+    that another thread imports has a spec of its own, also when the recording thread
+    looked the name up first. A module that existed before the recording and that
+    `importlib.reload` runs again is not loaded by the recording thread, because the
+    recorder keeps the spec of a reload only for a module that it created.
+
+    The recorder does not wrap loaders, so `__loader__` and `__spec__.loader` of a
+    module do not change. A module that a finder ahead of the recorder finds, and a
+    module that module code puts into `sys.modules`, are not loaded by the recording
+    thread, unless the `__spec__` of that module is a kept spec.
+    """
+
+    def __init__(self) -> None:
+        # Each spec is held, so that no `id` is used again while the recorder lives.
+        # `ModuleSpec` compares by value and is unhashable; the rule needs identity.
+        self._specs: dict[int, ModuleSpec] = {}
+        self._thread: int | None = None
+
+    def __len__(self) -> int:
+        """Return the number of kept specs."""
+        return len(self._specs)
+
+    def loaded(self, start: int = 0) -> list[str]:
+        """Return the names of the loaded modules, from the `start`-th kept spec on.
+
+        The names are in the order of the finds. Call it after the recorded imports
+        ended, on the thread that reads `sys.modules`.
+        """
+        names = []
+        for spec in list(self._specs.values())[start:]:
+            module = sys.modules.get(spec.name)
+            if getattr(module, "__spec__", None) is spec:
+                names.append(spec.name)
+        return names
+
+    @contextlib.contextmanager
+    def recording(self) -> Iterator[None]:
+        """Record the imports of the calling thread for the duration of the block."""
+        self._thread = threading.get_ident()
+        # A new list, never a change in place: an import on another thread iterates
+        # the list that it read, and a removal in place can make it skip a finder.
+        sys.meta_path = [self, *sys.meta_path]
+        try:
+            yield
+        finally:
+            sys.meta_path = [finder for finder in sys.meta_path if finder is not self]
+            self._thread = None
+
+    def find_spec(
+        self,
+        fullname: str,
+        path: Sequence[str] | None,
+        target: ModuleType | None = None,
+    ) -> ModuleSpec | None:
+        """Return the spec that the next finder finds, and keep it.
+
+        A lookup with a `target` is a reload. Its spec is kept only when the `__spec__`
+        of the `target` is a kept spec, that is, when the recording thread created the
+        module.
+        """
+        if threading.get_ident() != self._thread:
+            return None
+        # the list that this call reads: the finders after the recorder, or none
+        later = itertools.dropwhile(lambda finder: finder is not self, sys.meta_path)
+        for finder in itertools.islice(later, 1, None):
+            try:
+                find_spec = finder.find_spec
+            except AttributeError:
+                continue  # the import system skips a finder without `find_spec`
+            spec = find_spec(fullname, path, target)
+            if spec is not None:
+                if target is None or self._keeps(getattr(target, "__spec__", None)):
+                    self._specs[id(spec)] = spec
+                return spec
+        return None
+
+    def _keeps(self, spec: object) -> bool:
+        """Tell whether `spec` is one of the kept spec objects (by identity)."""
+        return spec is not None and self._specs.get(id(spec)) is spec
 
 
 @dataclass(frozen=True, slots=True)

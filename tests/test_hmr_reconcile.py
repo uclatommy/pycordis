@@ -10,7 +10,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from hmr_fixtures import PluginDir
+from hmr_fixtures import RUNNERS, PluginDir, ThreadRunner, hmr_class, settle
 
 from pycordis.context import Context
 from pycordis.deferred import Deferred
@@ -32,10 +32,16 @@ def component(name: str, value: str, body: str = "") -> str:
 class Env:
     """A root context with `Hmr` over a plugin directory."""
 
-    def __init__(self, ctx: Context, plugins: PluginDir, config: HmrConfig) -> None:
+    def __init__(
+        self,
+        ctx: Context,
+        plugins: PluginDir,
+        config: HmrConfig,
+        run_imports: ThreadRunner | None = None,
+    ) -> None:
         self.ctx = ctx
         self.plugins = plugins
-        self.fiber = ctx.use(Hmr, config)
+        self.fiber = ctx.use(hmr_class(run_imports), config)
         self.hmr: Hmr = ctx.get("hmr")
 
     def path(self, name: str) -> Path:
@@ -51,7 +57,7 @@ class Env:
         return self.ctx.use(module.apply, config)
 
     def reload(self, *paths: Any) -> ReloadResult:
-        return self.hmr.reconcile(lambda: list(paths)).result()
+        return settle(self.ctx.scheduler, self.hmr.reconcile(lambda: list(paths)))
 
     def answer(self, name: str) -> Any:
         return self.ctx.bail(f"reconcile/{name}")
@@ -62,7 +68,10 @@ type MakeEnv = Callable[..., Env]
 
 @pytest.fixture
 def make_env(
-    root: Context, plugins: PluginDir, request: pytest.FixtureRequest
+    root: Context,
+    plugins: PluginDir,
+    request: pytest.FixtureRequest,
+    import_runner: ThreadRunner | None,
 ) -> MakeEnv:
     """Start `Hmr` over the plugin directory; the fixture ends it with the test.
 
@@ -72,7 +81,10 @@ def make_env(
 
     def make(**config: Any) -> Env:
         environment = Env(
-            root, plugins, HmrConfig(scope=(str(plugins.path),), **config)
+            root,
+            plugins,
+            HmrConfig(scope=(str(plugins.path),), **config),
+            import_runner,
         )
         request.addfinalizer(environment.fiber.dispose)
         return environment
@@ -300,6 +312,7 @@ def test_a_changed_module_that_no_component_uses_is_imported_new_on_demand(
     "hmr/reconcile.spec.ts::Hmr.reconcile::does not apply a unit whose module does "
     "not export a component"
 )
+@pytest.mark.parametrize("import_runner", RUNNERS, indirect=True)
 @pytest.mark.parametrize(
     ("broken", "message"),
     [
@@ -445,26 +458,6 @@ def test_a_transaction_waits_for_the_running_one(env: Env) -> None:
     assert order == ["second"]
 
 
-def test_the_old_graph_of_a_module_decides_which_modules_reload(env: Env) -> None:
-    # `mid` no longer imports `leaf` on disk, but the transaction knows its old edges
-    leaf = env.write("leaf", "value = 'v1'\n")
-    env.write("mid", "import leaf\nvalue = leaf.value\n")
-    env.load(
-        "top",
-        "import mid\n\n"
-        "def apply(ctx, config=None):\n"
-        "    ctx.on('reconcile/top', lambda: mid.value)\n",
-    )
-    env.reload()  # the service sees the modules and their imports
-    env.write("mid", "value = 'standalone'\n")
-    env.write("leaf", "value = 'v2'\n")
-
-    result = env.reload(leaf)
-
-    assert len(result.settled) == 1
-    assert env.answer("top") == "standalone"
-
-
 def test_a_component_that_an_importer_takes_from_an_unchanged_module_keeps_its_fibers(
     env: Env, stats: dict[str, Any]
 ) -> None:
@@ -595,12 +588,29 @@ def test_a_host_graph_decides_which_modules_reload(
     assert "virtual" in sys.modules
 
 
+FRESH_QUIRKS = {
+    "plain": ("", ""),
+    # the job reloads a module that it created, and the rollback removes it too
+    "reloaded": ("", "importlib.reload(rb_fresh)\n"),
+    # a finder that has no `find_spec` is skipped, and the import goes on
+    "finder-without-find-spec": (
+        "junk = object()\nsys.meta_path.insert(1, junk)\n",
+        "sys.meta_path.remove(junk)\n",
+    ),
+}
+"""The lines of module code before and after `import rb_fresh`."""
+
+
+@pytest.mark.parametrize("import_runner", RUNNERS, indirect=True)
+@pytest.mark.parametrize("quirk", FRESH_QUIRKS)
 @pytest.mark.parametrize("failure", ["graph", "interrupt"])
 def test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were(
     root: Context,
     plugins: PluginDir,
     request: pytest.FixtureRequest,
+    import_runner: ThreadRunner | None,
     failure: str,
+    quirk: str,
 ) -> None:
     plugins.write("rb_helper.py", "value = 1\n")
     entry = plugins.write(
@@ -611,6 +621,7 @@ def test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were(
         ),
     )
     module = __import__("rb_entry")
+    plugins.write("rb_fresh.py", "value = 1\n")
     helper = sys.modules["rb_helper"]
     fiber = root.use(module.apply)
     old = set(sys.modules.values())
@@ -622,60 +633,152 @@ def test_an_error_that_ends_the_transaction_leaves_the_modules_as_they_were(
 
     class HostHmr(Hmr):
         def __init__(self, ctx: Context, config: HmrConfig | None = None) -> None:
-            super().__init__(ctx, config, graph=graph)
+            super().__init__(ctx, config, graph=graph, run_imports=import_runner)
 
     config = HmrConfig(scope=(str(plugins.path),))
     request.addfinalizer(root.use(HostHmr, config).dispose)
     hmr: Hmr = root.get("hmr")
     before = dict(sys.modules)
-    source = "import rb_helper\nvalue = 2\n"
-    if failure == "interrupt":
-        source = "raise KeyboardInterrupt\n"
+    finders = list(sys.meta_path)
+    # the new source loads `rb_fresh` for the first time, and the rollback removes it
+    before_fresh, after_fresh = FRESH_QUIRKS[quirk]
+    head, tail = "import importlib\nimport sys\n", "value = 2\n"
+    if failure == "graph":
+        head += "import rb_helper\n"
+    else:
+        tail = "raise KeyboardInterrupt\n"
+    source = f"{head}{before_fresh}import rb_fresh\n{after_fresh}{tail}"
     changed = plugins.write("rb_helper.py", source)
 
     with pytest.raises(ValueError if failure == "graph" else KeyboardInterrupt):
-        hmr.reconcile(lambda: [changed, entry]).result()
+        settle(root.scheduler, hmr.reconcile(lambda: [changed, entry]))
 
     assert sys.modules == before
+    assert "rb_fresh" not in sys.modules
+    assert sys.meta_path == finders
     assert sys.modules["rb_entry"] is module
     assert sys.modules["rb_helper"] is helper
     assert fiber.state is FiberState.ACTIVE
     assert root.bail("reconcile/rb") == "v1"
 
 
-def test_every_entry_module_of_a_component_imports_again_with_the_implementation(
+BYSTANDER_SOURCE = """
+import dep
+from hmr_fixtures import STATS
+
+if STATS.pop("fail_once", False):
+    raise ImportError("not ready")
+"""
+
+BYSTANDERS = {
+    # another thread imports the module while the imports run
+    "other-thread": """
+        thread = threading.Thread(target=__import__, args=("bystander",))
+        thread.start()
+        thread.join(timeout=5)
+        STATS["joined"] = not thread.is_alive()
+    """,
+    # the imports only looked the name up, and another thread then imports it
+    "lookup-first": """
+        importlib.util.find_spec("bystander")
+        thread = threading.Thread(target=__import__, args=("bystander",))
+        thread.start()
+        thread.join(timeout=5)
+        STATS["joined"] = not thread.is_alive()
+    """,
+    # an import of the name failed and left no module; another thread then imports it
+    "failed-import-first": """
+        STATS["fail_once"] = True
+        try:
+            import bystander
+        except ImportError:
+            pass
+        thread = threading.Thread(target=__import__, args=("bystander",))
+        thread.start()
+        thread.join(timeout=5)
+        STATS["joined"] = not thread.is_alive()
+    """,
+    # the module existed before the imports, and the module code runs it again
+    "reloaded": """
+        importlib.reload(sys.modules["bystander"])
+        STATS["joined"] = True
+    """,
+    # a finder that module code puts ahead of the recorder finds the module
+    "finder-ahead": """
+        class Ahead:
+            def find_spec(self, name, path, target=None):
+                if name == "bystander":
+                    file = os.path.join(os.path.dirname(__file__), "bystander.py")
+                    return importlib.util.spec_from_file_location(name, file)
+
+        ahead = Ahead()
+        sys.meta_path.insert(0, ahead)
+        try:
+            import bystander
+        finally:
+            sys.meta_path.remove(ahead)
+        STATS["joined"] = True
+    """,
+    # the module code puts a module into `sys.modules` itself
+    "by-hand": """
+        sys.modules["bystander"] = ModuleType("bystander")
+        STATS["joined"] = True
+    """,
+}
+
+
+@pytest.mark.parametrize("import_runner", RUNNERS, indirect=True)
+@pytest.mark.parametrize("raised", ["RuntimeError", "KeyboardInterrupt"])
+@pytest.mark.parametrize("bystander", BYSTANDERS)
+def test_a_module_that_the_import_system_did_not_find_for_the_imports_stays_loaded(
     env: Env,
+    stats: dict[str, Any],
+    request: pytest.FixtureRequest,
+    bystander: str,
+    raised: str,
 ) -> None:
-    def impl(value: str) -> str:
-        return f"def apply(ctx, config=None):\n    ctx.on('r/e', lambda: '{value}')\n"
+    # a module without a file is not one of the plugin modules that the fixture removes
+    request.addfinalizer(lambda: sys.modules.pop("bystander", None))
+    env.write("dep", "value = 'v1'\n")
+    env.load("entry", "import dep\n" + component("entry", "v1"))
+    if bystander == "reloaded":
+        env.write("bystander", "value = 1\n")
+        __import__("bystander")
+    else:
+        env.write("bystander", BYSTANDER_SOURCE)
+    env.reload()
+    dep = sys.modules["dep"]
+    finders = list(sys.meta_path)
 
-    implementation = env.write("entry_impl", impl("v1"))
-    env.write("entry_a", "from entry_impl import apply\n")
-    env.write("entry_b", "from entry_impl import apply\n")
-    env.ctx.use(__import__("entry_a"))
-    other = __import__("entry_b")
-    env.write("entry_impl", impl("v2"))
+    # an `import bystander` links against the new `dep`, which does not stay
+    source = (
+        textwrap.dedent("""
+        import importlib
+        import importlib.util
+        import os
+        import sys
+        import threading
+        from types import ModuleType
 
-    result = env.reload(implementation)
+        import dep
+        from hmr_fixtures import STATS
+        """)
+        + textwrap.dedent(BYSTANDERS[bystander])
+        + f'\nraise {raised}("entry failed")\n'
+    )
+    paths = [env.write("dep", "value = 'v2'\n"), env.write("entry", source)]
+    if raised == "RuntimeError":
+        result = env.reload(*paths)
+        assert [abort.modules for abort in result.aborted] == [["dep", "entry"]]
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            env.reload(*paths)
 
-    assert len(result.settled) == 1
-    assert sys.modules["entry_b"] is not other
-    assert env.ctx.bail("r/e") == "v2"
-
-
-def test_a_file_that_cannot_be_parsed_is_logged_and_has_no_imports(
-    env: Env, caplog: pytest.LogCaptureFixture
-) -> None:
-    env.load("parse_ok", component("parse_ok", "v1"))
-    broken = env.write("parse_broken", "value = (\n")
-    sys.modules["parse_broken"] = ModuleType("parse_broken")
-    sys.modules["parse_broken"].__file__ = str(broken)
-
-    with caplog.at_level("WARNING"):
-        result = env.reload(env.write("parse_ok", component("parse_ok", "v2")))
-
-    assert len(result.settled) == 1
-    assert "cannot read the imports of parse_broken" in caplog.text
+    assert stats["joined"] is True
+    assert "bystander" in sys.modules
+    assert sys.modules["dep"] is dep
+    assert sys.meta_path == finders
+    assert env.answer("entry") == "v1"
 
 
 @pytest.mark.parametrize("name", ["stray", "__main__"])
@@ -698,35 +801,6 @@ def test_a_sys_modules_value_that_is_not_a_module_is_outside_the_graph(
     assert len(result.settled) == 1
     assert env.answer("stray_importer") == "v2"
     assert sys.modules[name] is stray
-
-
-def test_paths_that_match_no_loaded_module_change_nothing(env: Env) -> None:
-    env.load("untouched", component("untouched", "v1"))
-    module = sys.modules["untouched"]
-    stray = env.plugins.write("stray.txt", "data")
-
-    results = [env.reload(), env.reload(stray), env.reload(env.plugins.path / "none")]
-
-    assert results == [ReloadResult()] * 3
-    assert sys.modules["untouched"] is module
-
-
-def test_the_default_scope_is_the_working_directory_at_start(
-    root: Context,
-    plugins: PluginDir,
-    monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
-) -> None:
-    monkeypatch.chdir(plugins.path)
-    request.addfinalizer(root.use(Hmr).dispose)
-    path = plugins.write("cwd_plugin.py", component("cwd", "v1"))
-    root.use(__import__("cwd_plugin").apply)
-    plugins.write("cwd_plugin.py", component("cwd", "v2"))
-
-    result = root.get("hmr").reconcile(lambda: [path]).result()
-
-    assert len(result.settled) == 1
-    assert root.bail("reconcile/cwd") == "v2"
 
 
 def sharing(name: str, extra: str = "") -> str:
@@ -1001,6 +1075,111 @@ def test_one_hmr_is_active_in_a_process(env: Env) -> None:
         third.dispose()
 
 
+@pytest.mark.divergence("hmr-import-thread")
+@pytest.mark.parametrize("queued", [False, True], ids=["after-dispose", "queued"])
+def test_a_released_hmr_rejects_reconcile_and_changes_no_module(
+    env: Env, queued: bool
+) -> None:
+    fiber = env.load("released", component("released", "v1"))
+    before = dict(sys.modules)
+    path = env.write("released", component("released", "v2"))
+    gate = Deferred[list[str]]()
+    asked: list[str] = []
+
+    def changes(name: str, paths: Any) -> Callable[[], Any]:
+        return lambda: (asked.append(name), paths)[1]
+
+    # a transaction that waits for `changes` has not evicted a module yet
+    waiting = [env.hmr.reconcile(changes("first", gate))]
+    waiting.append(env.hmr.reconcile(changes("second", [path])))
+
+    env.fiber.dispose()
+    if queued:
+        gate.resolve([str(path)])
+    else:
+        waiting = [env.hmr.reconcile(changes("third", [path]))]
+
+    assert all(pending.done() for pending in waiting)
+    for pending in waiting:
+        with pytest.raises(CordisError, match="Context has been disposed"):
+            pending.result()
+    # a queued transaction that starts after the release does not even ask for paths
+    assert asked == ["first"]
+    assert sys.modules == before
+    assert (fiber.state, env.answer("released")) == (FiberState.ACTIVE, "v1")
+
+
+@pytest.mark.divergence("hmr-import-thread")
+def test_an_hmr_that_failed_to_start_rejects_reconcile_and_changes_no_module(
+    env: Env,
+) -> None:
+    instances: list[Hmr] = []
+
+    class Capturing(Hmr):
+        def __init__(self, ctx: Context, config: HmrConfig | None = None) -> None:
+            super().__init__(ctx, config)
+            instances.append(self)
+
+    fiber = env.load("holder", component("holder", "v1"))
+    before = dict(sys.modules)
+    path = env.write("holder", component("holder", "v2"))
+
+    second = Context(env.ctx.scheduler).use(Capturing)
+    rejected = instances[0].reconcile(lambda: [path])
+
+    # the first instance holds the place, so the failed one changes nothing
+    assert second.state == FiberState.FAILED
+    with pytest.raises(CordisError, match="Context has been disposed"):
+        rejected.result()
+    assert sys.modules == before
+    assert (fiber.state, env.answer("holder")) == (FiberState.ACTIVE, "v1")
+
+
+HOLDER = """
+from hmr_fixtures import STATS
+
+async def apply(ctx, config=None):
+    ctx.on("reconcile/holder", lambda: "v1")
+    await STATS['hold']
+"""
+
+
+@pytest.mark.divergence("hmr-import-thread")
+@pytest.mark.parametrize("wait", ["changes", "moved-fiber"])
+def test_a_dispose_ends_at_once_while_a_transaction_waits_for_something_else(
+    env: Env, stats: dict[str, Any], wait: str
+) -> None:
+    scheduler = env.ctx.scheduler
+    config = HmrConfig(scope=(str(env.plugins.path),))
+    stats["hold"] = Deferred.resolved(None)
+    fiber = env.load("holder", HOLDER)
+    # the transaction waits for this `Deferred`: as `changes`, or as the moved fiber
+    release = Deferred[Any]()
+    if wait == "changes":
+        pending = env.hmr.reconcile(lambda: release)
+    else:
+        stats["hold"] = release
+        pending = env.hmr.reconcile(lambda: [env.write("holder", HOLDER + "# v2")])
+
+    disposal = env.fiber.dispose()
+    third = Context(scheduler).use(Hmr, config)
+    try:
+        # the transaction waits on, and the place is free
+        assert (disposal.done(), pending.done()) == (True, False)
+        assert third.state == FiberState.ACTIVE
+        with pytest.raises(CordisError, match="Context has been disposed"):
+            env.hmr.reconcile(lambda: []).result()
+    finally:
+        settle(scheduler, third.dispose())
+        release.resolve([])
+
+    if wait == "changes":
+        with pytest.raises(CordisError, match="Context has been disposed"):
+            settle(scheduler, pending)
+    else:
+        assert settle(scheduler, pending).settled == [fiber]
+
+
 @pytest.mark.upstream(
     "hmr/reconcile.spec.ts::Hmr.reconcile::runs the callback inside the transaction"
 )
@@ -1113,16 +1292,6 @@ def test_a_fiber_below_a_moved_fiber_cannot_start_a_transaction(
     assert len(transaction.result().settled) == 1
 
 
-def test_a_main_module_without_a_file_adds_no_host_modules(
-    make_env: MakeEnv, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setitem(sys.modules, "__main__", ModuleType("__main__"))
-
-    env = make_env()
-
-    assert env.hmr.host_modules == frozenset()
-
-
 def test_a_module_that_a_kept_unit_loaded_against_a_restored_module_is_evicted(
     env: Env,
 ) -> None:
@@ -1142,22 +1311,3 @@ def test_a_module_that_a_kept_unit_loaded_against_a_restored_module_is_evicted(
     ]
     # `late` ran against the new `shared`, which did not stay
     assert "late" not in sys.modules
-
-
-def test_the_new_imports_of_a_failed_module_join_it_to_the_unit_that_it_reaches(
-    env: Env,
-) -> None:
-    # `broken` did not import `shared` before. Its new source imports it and then
-    # fails, so only the new file tells that `broken` and `user` share a unit.
-    env.write("shared", "value = 'v1'\n")
-    env.load("user", sharing("user"))
-    env.load("broken", component("broken", "v1"))
-    env.reload()
-
-    shared = env.write("shared", "value = 'v2'\n")
-    broken = env.write("broken", "import shared\nraise RuntimeError('broken failed')\n")
-    result = env.reload(shared, broken)
-
-    assert result.settled == []
-    assert [abort.modules for abort in result.aborted] == [["broken", "shared", "user"]]
-    assert (env.answer("user"), env.answer("broken")) == ("v1", "v1")

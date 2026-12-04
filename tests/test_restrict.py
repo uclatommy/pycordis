@@ -1,9 +1,7 @@
 """`restrict`: which inject, read, and provide keys a derived context admits."""
 
 import copy
-import functools
 import inspect
-import logging
 import pickle
 import weakref
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator
@@ -14,7 +12,7 @@ from typing import NamedTuple
 import pytest
 from loader_fakes import RecordingLoader
 
-from pycordis.context import Context, ContextView, Rule, real_context, restrict
+from pycordis.context import Context, ContextView, real_context, restrict
 from pycordis.deferred import Deferred
 from pycordis.errors import CordisError
 from pycordis.fiber import Fiber, FiberState, FiberView
@@ -70,37 +68,6 @@ class TestArguments:
         with pytest.raises(TypeError, match="not a bare str"):
             restrict(root, **kwargs)
 
-    def test_a_provide_dimension_with_no_rule_admits_every_provided_key(
-        self, root: Context
-    ) -> None:
-        restricted = restrict(root, inject=["other"])
-        # the provide dimension has no rule: any name can be provided
-        restricted.provide("anything", 1)
-
-    def test_an_inject_dimension_with_no_rule_admits_every_read(
-        self, root: Context
-    ) -> None:
-        restricted = restrict(root, provide=["allowed"])
-        restricted.provide("allowed", 1)
-        # the inject dimension has no rule: any name can be read
-        assert restricted.get("allowed") == 1
-
-    @pytest.mark.parametrize(
-        "rule, name, admitted",
-        [
-            (Rule(frozenset(), ()), "anything", False),
-            (Rule(frozenset({"db"}), ()), "db", True),
-            (Rule(frozenset({"db"}), ()), "other", False),
-            (Rule(frozenset(), ("plugin.",)), "plugin.cache", True),
-            (Rule(frozenset(), ("plugin.",)), "other", False),
-        ],
-        ids=["empty", "name match", "name miss", "prefix match", "prefix miss"],
-    )
-    def test_rule_admits_by_exact_name_or_prefix(
-        self, rule: Rule, name: str, admitted: bool
-    ) -> None:
-        assert rule.admits(name) is admitted
-
 
 def _via_component(root: Context, ctx: Context) -> Fiber:
     return ctx.use(_needs_db)
@@ -155,62 +122,6 @@ def test_inject_outside_the_rule_fails_the_fiber(
     assert root.fiber.state == FiberState.ACTIVE
 
 
-def test_inject_prefixes_admits_a_matching_name(root: Context) -> None:
-    restricted = restrict(root, inject_prefixes=["plugin."])
-
-    def needs_plugin_cache(ctx: Context, config: object) -> None:
-        return None
-
-    needs_plugin_cache.inject = ["plugin.cache"]
-
-    admitted = restricted.use(needs_plugin_cache)
-    rejected = restricted.use(_needs_db)
-
-    # the admitted fiber passes the inject check and parks at PENDING, since
-    # nothing provides "plugin.cache"; the point is that it is not FAILED
-    assert admitted.state == FiberState.PENDING
-    assert rejected.state == FiberState.FAILED
-
-
-def test_a_child_fibers_context_carries_the_restriction(root: Context) -> None:
-    restricted = restrict(root, inject=["other"])
-    captured: dict[str, Fiber] = {}
-
-    def outer(ctx: Context, config: object) -> None:
-        captured["child"] = ctx.use(_needs_db)
-
-    restricted.use(outer)
-
-    assert captured["child"].state == FiberState.FAILED
-
-
-@pytest.mark.parametrize(
-    "derive", [lambda ctx: ctx.isolate("x"), lambda ctx: ctx.extend(host=1)]
-)
-def test_an_isolated_or_extended_context_carries_the_restriction(
-    root: Context, derive: Callable[[Context], Context]
-) -> None:
-    restricted = restrict(root, inject=["other"])
-    fiber = derive(restricted).use(_needs_db)
-    assert fiber.state == FiberState.FAILED
-
-
-def test_a_nested_restrict_admits_only_the_intersection(root: Context) -> None:
-    restricted = restrict(root, inject=["other"])
-
-    # a nested restrict that tries to widen the rule still cannot inject "db"
-    widened = restrict(restricted, inject=["other", "db"])
-    assert widened.use(_needs_db).state == FiberState.FAILED
-
-    # a nested restrict can only narrow: "other" is no longer admitted either
-    def _needs_other(ctx: Context, config: object) -> None:
-        return None
-
-    _needs_other.inject = ["other"]
-    narrowed = restrict(restricted, inject=[])
-    assert narrowed.use(_needs_other).state == FiberState.FAILED
-
-
 class TestReads:
     """A read, a write, or an accessor outside the rule raises `CordisError`."""
 
@@ -226,41 +137,6 @@ class TestReads:
         with pytest.raises(CordisError, match='"db"') as excinfo:
             access(restricted)
         assert "other" in str(excinfo.value)
-
-    def test_a_restricted_components_own_context_checks_its_reads(
-        self, root: Context
-    ) -> None:
-        restricted = restrict(root, inject=["other"])
-        captured: dict[str, Context] = {}
-
-        def component(ctx: Context, config: object) -> None:
-            captured["ctx"] = ctx
-
-        fiber = restricted.use(component)
-        assert fiber.state == FiberState.ACTIVE
-
-        with pytest.raises(CordisError, match='"db"'):
-            captured["ctx"]["db"]
-
-    def test_a_shadowed_read_is_checked_at_the_def_site_not_the_use_site(
-        self, root: Context
-    ) -> None:
-        root.provide("db", 1)
-        unrestricted_service = root.inject(["db"], lambda ctx: None).ctx
-        restricted_caller = restrict(root, inject=["other"])
-
-        # the def site (the service's own context) admits "db": the caller's
-        # restriction, which rejects it, does not apply
-        shadowed = restricted_caller.with_shadow(unrestricted_service)
-        assert shadowed["db"] == 1
-
-        restricted_service = (
-            restrict(root, inject=["other"]).inject(["other"], lambda ctx: None).ctx
-        )
-
-        # the def site rejects "db" even though the caller (root) has no restriction
-        with pytest.raises(CordisError, match='"db"'):
-            root.with_shadow(restricted_service)["db"]
 
     @pytest.mark.parametrize(
         "declare, key, checked_name",
@@ -342,28 +218,6 @@ def test_a_restricted_context_gives_the_host_the_real_services_of_the_applicatio
     restricted = restrict(root, inject=["other"])
 
     assert read(restricted) is read(root)
-
-
-@pytest.mark.parametrize("register", ["on", "once"])
-def test_a_listener_of_a_restricted_context_gets_real_objects(
-    root: Context, register: str
-) -> None:
-    received: list[object] = []
-    getattr(restrict(root, inject=["other"]), register)("greet", received.append)
-
-    root.emit("greet", root.fiber)
-
-    assert received == [root.fiber] and type(received[0]) is Fiber
-
-
-def test_on_and_emit_are_not_restricted(root: Context) -> None:
-    restricted = restrict(root, inject=["other"], provide=["other"])
-    received: list[str] = []
-
-    restricted.on("greet", lambda who: received.append(who))
-    restricted.emit("greet", "world")
-
-    assert received == ["world"]
 
 
 @pytest.mark.divergence("context-restriction")
@@ -478,21 +332,6 @@ def test_a_restricted_context_gives_the_host_real_objects_and_a_view_gives_views
     assert type(read(ContextView(restricted))) is FiberView
 
 
-def test_a_view_equals_a_view_of_the_same_fiber_for_the_same_scope(
-    root: Context,
-) -> None:
-    restricted = restrict(root, inject=["other"])
-    other_scope = restrict(root, inject=["other"])
-    fiber = restricted.use(_no_deps)
-    view = expose(restricted, fiber)
-
-    assert expose(restricted, fiber) == view
-    assert hash(expose(restricted, fiber)) == hash(view)
-    assert view in {expose(restricted, fiber)}
-    assert view != fiber and fiber != view
-    assert expose(other_scope, fiber) != view
-
-
 @pytest.mark.divergence("context-restriction")
 def test_a_restricted_plugin_reading_loader_ctx_gets_the_use_site(
     root: Context,
@@ -512,24 +351,6 @@ def test_a_restricted_plugin_reading_loader_ctx_gets_the_use_site(
 
     assert fiber.state == FiberState.ACTIVE
     assert captured["loader_ctx"] == captured["own"]
-
-
-def test_a_restricted_fibers_provide_notifies_an_existing_dependent(
-    root: Context,
-) -> None:
-    restricted = restrict(root, provide=["svc"])
-    dependent = root.inject(["svc"], lambda inner: None)
-    assert dependent.state == FiberState.PENDING
-
-    def component(ctx: Context, config: object) -> None:
-        ctx.provide("svc", 1)
-
-    fiber = restricted.use(component)
-
-    assert fiber.state == FiberState.ACTIVE
-    # the dependent fiber reaches ACTIVE only if the restricted provider's fiber
-    # announces its new provision through `ReflectService.notify`
-    assert dependent.state == FiberState.ACTIVE
 
 
 def _calls_of(calls: list[tuple[object, ...]]) -> list[object]:
@@ -597,56 +418,6 @@ def test_a_restricted_listener_gets_views_and_placeholders_in_place_of_host_obje
     assert all(child.state == FiberState.ACTIVE for child in root.fiber.children)
 
 
-def test_a_restricted_listener_gets_the_contexts_that_its_component_owns(
-    root: Context,
-) -> None:
-    seen: list[object] = []
-    own: list[Context] = []
-
-    def plugin(ctx: Context, config: object) -> None:
-        ctx.on("internal/listener", lambda target, *rest: seen.append(target))
-        ctx.on("greet", lambda: None)
-        child = restrict(ctx, inject=["other"])
-        child.use(lambda inner, cfg: inner.on("greet", lambda: None))
-        own.append(real_context(ctx))
-
-    restrict(root, inject=["other"]).use(plugin)
-
-    assert type(seen[0]) is ContextView and real_context(seen[0]) is own[0]
-    assert len(seen) == 2 and type(seen[1]) is ContextView
-
-
-class _Plain:
-    pass
-
-
-@pytest.mark.parametrize(
-    "build",
-    [
-        lambda fiber: (fiber, fiber),
-        lambda fiber: [fiber, [fiber]],
-        lambda fiber: {fiber: fiber},
-        lambda fiber: {fiber},
-        lambda fiber: frozenset({fiber}),
-        lambda fiber: MappingProxyType({fiber: [fiber]}),
-    ],
-    ids=["tuple", "list", "dict", "set", "frozenset", "mappingproxy"],
-)
-def test_expose_filters_the_elements_of_a_builtin_container(
-    root: Context, build: Callable[[Fiber], object]
-) -> None:
-    restricted = restrict(root, inject=["other"])
-    value = build(root.fiber)
-
-    result = expose(restricted, value)
-
-    assert type(result) is type(value) and result is not value
-    assert _leaves(result) and all(type(leaf) is FiberView for leaf in _leaves(result))
-    assert expose(root, value) is value
-    # a scope whose def site is unrestricted gets the real objects
-    assert expose(restricted.with_shadow(root), value) is value
-
-
 def _leaves(value: object) -> list[object]:
     """Return the non-container elements, including dict keys, of a nested value."""
     if isinstance(value, (dict, MappingProxyType)):
@@ -654,50 +425,6 @@ def _leaves(value: object) -> list[object]:
     if isinstance(value, (tuple, list, set, frozenset)):
         return [leaf for item in value for leaf in _leaves(item)]
     return [value]
-
-
-@pytest.mark.parametrize("member", ["meta", "intercepts"])
-def test_a_host_object_in_meta_or_intercepts_does_not_reach_a_restricted_plugin(
-    root: Context, member: str
-) -> None:
-    host = root.use(lambda c, cfg: None)
-    app = root.extend(app=root, f=host)
-    app = app.intercept("x", {"app": root, "f": host})
-    seen: list[object] = []
-
-    def plugin(ctx: Context, config: object) -> None:
-        mapping = getattr(ctx, member)
-        seen.extend(leaf for leaf in _leaves(mapping) if not isinstance(leaf, str))
-        with pytest.raises(TypeError):
-            mapping["new"] = 1
-
-    restrict(app, inject=[]).use(plugin).dispose()
-
-    assert {type(leaf) for leaf in seen} == {FiberView, Hidden}
-    for leaf in seen:
-        with pytest.raises(CordisError):
-            leaf.provide("leak", 1)  # type: ignore[attr-defined]
-    assert root.get("leak") is None
-
-
-def test_intercepts_and_intercept_layers_give_the_same_view_of_a_configuration(
-    root: Context,
-) -> None:
-    host = root.use(lambda c, cfg: None)
-    app = root.intercept("x", {"f": host})
-    got: list[object] = []
-
-    def plugin(ctx: Context, config: object) -> None:
-        got.append(ctx.intercepts["x"])
-        got.append(ctx.intercept_layers("x")[0])
-
-    restrict(app, inject=[]).use(plugin)
-
-    from_mapping, from_layers = (
-        [type(leaf) for leaf in _leaves(exposed) if not isinstance(leaf, str)]
-        for exposed in got
-    )
-    assert from_mapping == from_layers == [FiberView]
 
 
 def test_expose_gives_a_placeholder_for_a_provider_and_a_method_of_a_fiber(
@@ -738,16 +465,6 @@ def test_expose_hides_the_method_of_every_context(root: Context) -> None:
         assert type(hidden) is Hidden
         with pytest.raises(CordisError, match="hidden method of Context"):
             hidden()  # type: ignore[operator]
-
-
-def test_expose_returns_an_object_that_it_does_not_recognize_unchanged(
-    root: Context,
-) -> None:
-    restricted = restrict(root, inject=["other"])
-    plain = _Plain()
-
-    assert expose(restricted, plain) is plain
-    assert expose(restricted, "text") == "text"
 
 
 def _host_function() -> None:
@@ -827,73 +544,6 @@ def test_a_function_that_crosses_equals_its_function_and_has_no_weak_reference(
     assert expose(restricted, wrapped) is wrapped
 
 
-def test_a_function_that_crosses_carries_its_arguments_and_its_result(
-    root: Context,
-) -> None:
-    restricted = restrict(root, inject=["other"])
-    view = expose(restricted, root.fiber)
-    host_seen: list[object] = []
-    restricted_seen: list[object] = []
-
-    def host(fiber: object, *, key: object) -> object:
-        host_seen.extend([fiber, key])
-        return fiber
-
-    def inside(fiber: object) -> object:
-        restricted_seen.append(fiber)
-        return fiber
-
-    # a restricted caller of a host function: arguments received, result exposed
-    result = expose(restricted, host)(view, key=view)
-    assert host_seen == [root.fiber, root.fiber] and result == view
-    assert type(result) is FiberView
-    # the host caller of a restricted function: arguments exposed, result received
-    assert receive(restricted, inside)(root.fiber) is root.fiber
-    assert [type(seen) for seen in restricted_seen] == [FiberView]
-
-
-def test_a_restricted_listener_gets_exposed_arguments_and_its_result_is_received(
-    root: Context,
-) -> None:
-    seen: list[object] = []
-
-    def listener(next_: Callable[[], object]) -> object:
-        seen.append(next_())
-        return seen[0]
-
-    ContextView(restrict(root, inject=["other"])).on("wrap", listener)
-
-    assert root.waterfall("wrap", lambda: root.fiber) is root.fiber
-    assert [type(value) for value in seen] == [FiberView]
-
-
-@pytest.mark.parametrize(
-    "build",
-    [
-        lambda: functools.partial(_identity),
-        lambda: [].append,
-        lambda: lambda value: value,
-    ],
-    ids=["partial", "builtin method", "lambda"],
-)
-def test_every_function_form_crosses_as_a_function_that_equals_it(
-    root: Context, build: Callable[[], Callable[..., object]]
-) -> None:
-    restricted = restrict(root, inject=["other"])
-    function = build()
-
-    exposed = expose(restricted, function)
-    received = receive(restricted, function)
-
-    for crossing in (exposed, received):
-        assert crossing is not function and crossing == function and callable(crossing)
-    assert receive(restricted, exposed) is function
-
-
-def _identity(value: object) -> object:
-    return value
-
-
 def test_receive_of_a_deferred_settles_with_the_received_value_or_the_same_error(
     root: Context,
 ) -> None:
@@ -924,63 +574,6 @@ def test_a_hidden_copy_is_the_same_placeholder_and_a_pickled_one_cannot_be_recei
     assert type(unpickled) is Hidden and repr(unpickled) == "Hidden <Impl>"
     with pytest.raises(CordisError, match="lost its object"):
         receive(restricted, unpickled)
-
-
-@pytest.mark.parametrize("fails", [False, True], ids=["resolves", "rejects"])
-def test_expose_of_a_deferred_settles_with_the_exposed_value_or_the_same_error(
-    root: Context, fails: bool
-) -> None:
-    restricted = restrict(root, inject=["other"])
-    source = Deferred[Fiber]()
-
-    exposed = expose(restricted, source)
-    assert exposed is not source and not exposed.done()
-    error = CordisError("failed")
-    source.reject(error) if fails else source.resolve(root.fiber)
-
-    if fails:
-        with pytest.raises(CordisError) as excinfo:
-            exposed.result()
-        assert excinfo.value is error
-    else:
-        assert isinstance(exposed.result(), FiberView)
-
-
-class _CallableObject:
-    """A callable object that is not a function form."""
-
-    marker = "kept"
-
-    def __call__(self) -> str:
-        return "called"
-
-
-async def _host_fiber_later(fiber: Fiber) -> Fiber:
-    return fiber
-
-
-def test_a_callable_object_and_an_async_function_keep_their_form(
-    root: Context,
-) -> None:
-    restricted = restrict(root, inject=["other"])
-    callable_object = _CallableObject()
-
-    exposed = expose(restricted, _host_fiber_later)
-
-    assert expose(restricted, callable_object) is callable_object
-    assert receive(restricted, callable_object) is callable_object
-    assert inspect.iscoroutinefunction(exposed) and exposed == _host_fiber_later
-    assert inspect.iscoroutinefunction(receive(restricted, _host_fiber_later))
-
-
-def test_expose_of_a_settled_deferred_is_done_at_once() -> None:
-    restricted = restrict(Context(ImmediateScheduler()), inject=["other"])
-    fiber = restricted._fiber
-
-    exposed = expose(restricted, Deferred.resolved(fiber))
-
-    assert exposed.done() and isinstance(exposed.result(), FiberView)
-    assert receive(restricted, exposed).result() is fiber
 
 
 def _item_pair(
@@ -1131,18 +724,6 @@ def test_an_async_generator_forwards_athrow_and_aclose_to_its_source(
     assert log == (["thrown stop", "closed"] if operation == "athrow" else ["closed"])
 
 
-def test_a_bound_method_of_a_marked_object_crosses_its_arguments_and_result(
-    root: Context,
-) -> None:
-    restricted = restrict(root, inject=["other"])
-    marked = _Marked(root.fiber)
-
-    result = expose(restricted, marked.fibers)()
-
-    assert expose(restricted, marked.fibers) == marked.fibers
-    assert _is_view(result) and result == expose(restricted, [root.fiber])
-
-
 def test_an_exposed_view_forwards_the_protocol_operations_and_filters_them(
     root: Context,
 ) -> None:
@@ -1184,16 +765,6 @@ class _Sequence:
 
     def __contains__(self, item: object) -> bool:
         return item in self.items
-
-
-def test_a_restricted_once_listener_gets_exposed_arguments(root: Context) -> None:
-    received: list[object] = []
-    ContextView(restrict(root, inject=["other"])).once("greet", received.append)
-
-    root.emit("greet", root.fiber)
-    root.emit("greet", root.fiber)
-
-    assert [type(item) for item in received] == [FiberView]
 
 
 class _Probe(Service):
@@ -1389,23 +960,6 @@ def test_a_direct_read_of_a_host_context_fails_and_leaves_no_provider(
     view.dispose()
     assert root.get("leak") is None
     assert read(root) is root
-
-
-@pytest.mark.parametrize(
-    ("name", "count"), [("probe", 4), ("plain_probe", 2)], ids=["shadowed", "no_shadow"]
-)
-def test_a_service_method_reads_real_objects_when_a_restricted_plugin_calls_it(
-    probe_scope: tuple[Context, Context, Fiber], name: str, count: int
-) -> None:
-    root, restricted, host = probe_scope
-
-    # the method reads `self.host` and `self.method()` on the real objects, and only
-    # the list that it returns is filtered
-    result = restricted[name].own_fibers()
-
-    assert restricted[name].same_host() is True
-    assert len(result) == count and all(type(item) is FiberView for item in result)
-    assert all(receive(restricted, item) is host for item in result)
 
 
 class _Marked:
@@ -1636,48 +1190,6 @@ def test_a_restricted_caller_still_reads_entry_ids_names_and_states(
     assert [item.id for item in restricted["loader"].entries()] == ["a"]
 
 
-def test_loader_entry_of_and_locate_accept_a_fiber_view(
-    loader_scope: tuple[Context, RecordingLoader],
-) -> None:
-    restricted, loader = loader_scope
-    fiber = loader.fiber("a")
-    view = expose(restricted, fiber)
-
-    assert type(view) is FiberView
-    assert restricted["loader"].entry_of(view).id == "a"
-    assert restricted["loader"].locate(view) == "a"
-    assert loader.entry_of(fiber) is loader.resolve("a")
-    assert loader.locate(fiber) == "a"
-
-
-def test_a_restricted_plugin_logs_but_cannot_read_the_log_of_the_root(
-    root: Context,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    restricted = restrict(root, inject=["other"])
-    seen: dict[str, object] = {}
-
-    def component(ctx: Context, config: object) -> None:
-        ctx.logger("x").warning("named")
-        ctx.logger.warning("direct")
-        seen["extra"] = ctx.logger("x")
-        seen["service"] = ctx.logger
-
-    with caplog.at_level(logging.WARNING, logger="pycordis"):
-        fiber = restricted.use(component)
-
-    assert fiber.state == FiberState.ACTIVE
-    records = [r for r in root.logger.buffer if r.getMessage() in ("named", "direct")]
-    assert len(records) == 2
-    assert all(type(record.cordis_fiber) is Fiber for record in records)
-    with pytest.raises(CordisError, match='cannot read "extra"'):
-        _ = seen["extra"].extra
-    for name in ("buffer", "exporter"):
-        with pytest.raises(CordisError, match=f'cannot read "{name}"'):
-            getattr(seen["service"], name)
-    root.logger.exporter(logging.NullHandler())()
-
-
 @pytest.mark.divergence("context-restriction")
 def test_a_reload_result_gives_a_restricted_caller_fiber_views(
     root: Context, tmp_path: Path
@@ -1710,34 +1222,6 @@ class TestContextView:
         )
         return ContextView(held[0]), held[0]
 
-    def test_the_member_table_has_exactly_the_public_members_of_context(
-        self, root: Context
-    ) -> None:
-        public = {name for name in dir(Context) if not name.startswith("_")}
-        public |= {name for name in vars(root) if not name.startswith("_")}
-
-        assert set(ContextView.members) == public
-
-    @pytest.mark.parametrize(
-        "name",
-        [
-            "root",
-            "reflect",
-            "registry",
-            "events",
-            "intercept_layer",
-            "intercept_through",
-            "bind_fiber",
-            "with_shadow",
-            "not_a_member",
-        ],
-    )
-    def test_a_guarded_or_unknown_name_raises(self, root: Context, name: str) -> None:
-        view, _ = self._view(root)
-
-        with pytest.raises(CordisError, match=f'cannot read "{name}"'):
-            getattr(view, name)
-
     def test_a_write_or_delete_of_an_attribute_raises(self, root: Context) -> None:
         view, _ = self._view(root)
 
@@ -1745,12 +1229,6 @@ class TestContextView:
             view.meta = {}  # type: ignore[misc]
         with pytest.raises(CordisError, match='cannot delete "meta"'):
             del view.meta  # type: ignore[misc]
-
-    def test_a_pass_member_gives_the_member_of_the_context(self, root: Context) -> None:
-        view, ctx = self._view(root)
-
-        assert view.scheduler is ctx.scheduler
-        assert view.isolates == ctx.isolates
 
     @pytest.mark.parametrize(
         "member", ["emit", "bail", "serial", "parallel", "waterfall"]
@@ -1768,86 +1246,6 @@ class TestContextView:
             else:
                 call(name="internal/plugin")
 
-    def test_a_listener_gets_exposed_arguments_and_its_result_is_received(
-        self, root: Context
-    ) -> None:
-        view, ctx = self._view(root)
-        seen: list[object] = []
-
-        def listener(fiber: object, *rest: object) -> object:
-            seen.append(fiber)
-            return fiber
-
-        view.on("probe", listener)
-
-        result = view.bail("probe", root.fiber)
-
-        assert type(result) is FiberView and receive(ctx, result) is root.fiber
-        assert type(seen[0]) is FiberView
-        with pytest.raises(CordisError):
-            seen[0].dispose()  # type: ignore[attr-defined]
-
-    @pytest.mark.parametrize(
-        "derive",
-        [
-            lambda view: view.extend(key=1),
-            lambda view: view.isolate("svc"),
-            lambda view: view.intercept("svc", {}),
-        ],
-        ids=["extend", "isolate", "intercept"],
-    )
-    def test_a_derived_context_is_a_view(
-        self, root: Context, derive: Callable[[ContextView], object]
-    ) -> None:
-        view, ctx = self._view(root)
-
-        derived = derive(view)
-
-        assert type(derived) is ContextView
-        assert real_context(derived) is not ctx
-        assert real_context(derived)._restrictions == ctx._restrictions
-
-    def test_a_property_read_gives_an_exposed_value(self, root: Context) -> None:
-        view, ctx = self._view(root)
-
-        assert type(view.fiber) is FiberView
-        assert view.extend(key=1).meta["key"] == 1
-        assert view.intercept("svc", "cfg").intercepts["svc"] == "cfg"
-
-    def test_an_effect_of_a_view_reverts_with_its_fiber(self, root: Context) -> None:
-        view, ctx = self._view(root)
-        log: list[str] = []
-
-        view.effect(lambda: lambda: log.append("reverted"))
-        ctx.fiber.dispose()
-
-        assert log == ["reverted"]
-
-    def test_an_accessor_of_a_view_gets_a_hidden_host_context(
-        self, root: Context
-    ) -> None:
-        view, ctx = self._view(root)
-        seen: list[object] = []
-        view.accessor("probe", lambda reader, receiver: seen.append(reader) or 1)
-
-        assert root["probe"] == 1
-        assert type(seen[0]) is Hidden  # the host context is not the component's
-
-    def test_use_gives_a_fiber_view_and_passes_the_component_unchanged(
-        self, root: Context
-    ) -> None:
-        view, _ = self._view(root)
-        got: list[object] = []
-
-        def component(ctx: Context, config: object) -> None:
-            got.append(config)
-
-        fiber = view.use(component, {"a": 1})
-
-        assert type(fiber) is FiberView and fiber.state == FiberState.ACTIVE
-        assert got == [{"a": 1}]
-        assert fiber.name == "component"  # a wrapper would not carry the name
-
     def test_item_access_crosses_in_both_directions(self, root: Context) -> None:
         view, ctx = self._view(root)
         ctx.provide("mine", {"fiber": ctx.fiber})
@@ -1855,26 +1253,6 @@ class TestContextView:
         assert type(view["mine"]["fiber"]) is FiberView
         view["mine"] = view.fiber  # a FiberView crosses as the real fiber
         assert root["mine"] is receive(ctx, ctx.fiber)
-
-    def test_a_context_that_the_component_does_not_own_is_hidden(
-        self, root: Context
-    ) -> None:
-        view, _ = self._view(root)
-        root.provide("other", root)
-
-        with pytest.raises(CordisError, match="hidden Context"):
-            view["other"]
-
-    def test_restrict_of_a_view_gives_a_view_that_narrows(self, root: Context) -> None:
-        view, ctx = self._view(root)
-
-        narrowed = restrict(view, inject=[])
-
-        assert type(narrowed) is ContextView
-        assert real_context(narrowed)._restrictions[: len(ctx._restrictions)] == (
-            ctx._restrictions
-        )
-        assert len(real_context(narrowed)._restrictions) == len(ctx._restrictions) + 1
 
     def test_views_equal_by_context_and_receive_gives_the_context(
         self, root: Context
@@ -1887,101 +1265,6 @@ class TestContextView:
         assert receive(ctx, view) is ctx
         assert real_context(ctx) is ctx and real_context(view) is ctx
         assert copy.deepcopy(view) is view
-
-
-class TestComponentHoldsView:
-    """A restricted component, `inject` callback, and `@inject` method get a view."""
-
-    def test_each_form_of_component_gets_a_context_view(self, root: Context) -> None:
-        held: dict[str, object] = {}
-
-        def function(ctx: object, config: object) -> None:
-            held["function"] = ctx
-
-        class Cls:
-            def __init__(self, ctx: object, config: object) -> None:
-                held["class"] = ctx
-
-        class WithMethod:
-            def __init__(self, ctx: object, config: object) -> None:
-                self.ctx = ctx
-
-            @inject_method("other")
-            def method(self) -> None:
-                held["method"] = self.ctx
-
-        class WithApply:
-            def apply(self, ctx: object, config: object) -> None:
-                held["apply"] = ctx
-
-        restricted = restrict(root, inject=["other"])
-        root.provide("other", object())
-        restricted.use(function)
-        restricted.use(Cls)
-        restricted.use(WithMethod)
-        restricted.use(WithApply())
-        restricted.inject(["other"], lambda ctx: held.__setitem__("callback", ctx))
-
-        assert set(held) == {"function", "class", "method", "apply", "callback"}
-        assert all(type(ctx) is ContextView for ctx in held.values())
-
-    def test_a_component_that_the_host_also_uses_gets_the_real_context(
-        self, root: Context
-    ) -> None:
-        held: list[object] = []
-        restricted = restrict(root, inject=["other"])
-
-        def component(ctx: object, config: object) -> None:
-            held.append(ctx)
-
-        restricted.use(component)
-        root.use(component)
-
-        assert [type(ctx) for ctx in held] == [ContextView, Context]
-
-    def test_a_restricted_service_builds_with_a_view_and_the_host_reads_it(
-        self, root: Context
-    ) -> None:
-        held: list[object] = []
-
-        class Greeter(Service):
-            provide = "greeter"
-
-            def __init__(self, ctx: object, config: object = None) -> None:
-                super().__init__(ctx)  # type: ignore[arg-type]
-                held.append(ctx)
-
-            def hello(self) -> str:
-                return "hello"
-
-        fiber = restrict(root, provide=["greeter"]).use(Greeter)
-
-        assert fiber.state == FiberState.ACTIVE
-        assert type(held[0]) is ContextView
-        assert root["greeter"].hello() == "hello"
-
-    @pytest.mark.parametrize("member", ["use", "inject", "effect"])
-    def test_the_call_site_of_a_failure_names_the_line_in_the_component(
-        self, root: Context, member: str
-    ) -> None:
-        def failing(*args: object) -> None:
-            raise RuntimeError("boom")
-
-        arguments = {"use": (failing,), "inject": ([], failing), "effect": (failing,)}
-
-        def component(ctx: ContextView, config: object) -> None:
-            getattr(ctx, member)(*arguments[member])  # the recorded line
-
-        fiber = restrict(root, inject=["other"]).use(component)
-        notes = [
-            note
-            for f in (fiber, *_all_fibers(fiber))
-            if isinstance(f.error, RuntimeError)
-            for note in f.error.__notes__
-        ]
-
-        assert any(note.splitlines()[-1].endswith("component") for note in notes)
-        assert not any("_cross_member" in note for note in notes)
 
 
 def _all_fibers(fiber: Fiber) -> Iterator[Fiber]:

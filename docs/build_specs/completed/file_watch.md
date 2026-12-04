@@ -488,7 +488,7 @@ change.
 - **Optional**: `watchdog`, through the extra `pycordis2[watchdog]`. Reason: native file events
   on Linux, macOS, and Windows, with no platform code in pycordis. The maintainer approved it in
   Critical Rule 2. The `dev` group also installs it.
-- **Spec 2 of 2**: the [Hmr Import Thread](../hmr_import_thread.md) spec changes
+- **Spec 2 of 2**: the [Hmr Import Thread](hmr_import_thread.md) spec changes
   `Hmr._apply`, and this spec does not touch it. The two specs can merge in either order. This
   spec goes first because the issue that asks for it has the higher priority. With
   `run_imports`, owner steps run during a transaction, so `change` events arrive while a flush

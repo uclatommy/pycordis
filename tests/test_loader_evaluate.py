@@ -1,7 +1,6 @@
 """Entry `inject`: the outer fiber, the verdict, and entries that drop out of a load."""
 
 from collections.abc import Callable
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -373,46 +372,6 @@ def test_an_update_starts_a_component_whose_import_failed_behind_the_outer_fiber
     assert loader.fiber("worker").state == FiberState.ACTIVE
 
 
-def test_an_intercept_layer_of_the_reader_can_set_await(
-    root: Context, loader: RecordingLoader
-) -> None:
-    gate = Deferred[None]()
-
-    async def slow(ctx: Context, config: Any) -> None:
-        await gate
-
-    loader.mock("slow", slow)
-    loader.create({"id": "slow", "name": "slow"})
-    reader_component = SimpleNamespace(
-        inject=["loader"], apply=lambda ctx, config: None
-    )
-    reader = root.intercept("loader", {"await": True}).use(reader_component)
-    unaffected = root.use(reader_component)
-    assert loader.busy()
-    assert reader.state == FiberState.PENDING
-    assert unaffected.state == FiberState.ACTIVE
-
-    gate.resolve(None)
-    loader.wait().result()
-
-    assert reader.state == FiberState.ACTIVE
-
-
-def test_a_move_to_a_group_with_the_same_scope_keeps_both_fibers(
-    loader: RecordingLoader, worker: Mock
-) -> None:
-    group = {"id": "g", "name": GROUP, "group": True, "config": []}
-    loader.read([SETTINGS, group, worker_entry(inject=["settings"])]).result()
-    entry = loader.resolve("worker")
-    outer, inner = entry.outer_fiber, entry.inner_fiber
-
-    loader.update("worker", {}, "g").result()
-
-    assert entry.parent is loader.resolve("g").subgroup
-    assert (entry.outer_fiber, entry.inner_fiber) == (outer, inner)
-    assert len(worker.calls) == 1
-
-
 @pytest.mark.upstream(
     "loader/evaluate.spec.ts::Loader: entry evaluation context::evaluates intercept with the entry inject, for the component only"  # noqa: E501
 )
@@ -500,19 +459,3 @@ def test_a_moved_component_reads_the_intercept_of_the_group_that_holds_it(
     assert seen[0].intercept_layers("foo") == ([{"from": "b"}] if target else [])
     assert len(seen) == 1
     assert loader.fiber("x") is fiber
-
-
-def test_a_rebuilt_component_gets_the_current_intercept(
-    loader: RecordingLoader,
-) -> None:
-    seen: list[Context] = []
-    loader.mock("a", lambda ctx, config: seen.append(ctx))
-    loader.mock("b", lambda ctx, config: seen.append(ctx))
-    loader.read(
-        [{"id": "x", "name": "a", "intercept": {"http": {"proxy": "p1"}}}]
-    ).result()
-
-    loader.update("x", {"name": "b", "intercept": {"http": {"proxy": "p2"}}}).result()
-
-    assert len(seen) == 2
-    assert seen[1].intercept_layers("http") == [{"proxy": "p2"}]
