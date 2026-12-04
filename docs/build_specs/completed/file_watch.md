@@ -1,8 +1,8 @@
 # Build Spec: File Watch Service
 
-**Status**: ⏳ In progress — increments 1–6 are done; increment 7 fixes the failures of the
-Linux and Windows CI jobs; spec 1 of 2 (see [Dependencies](#dependencies)). The release level
-(Decision 9) is open until the release
+**Status**: ✅ Completed — all 7 increments are done, and the CI jobs on Linux, Windows, and
+macOS pass; spec 1 of 2 (see [Dependencies](#dependencies)). The release level (Decision 9) is
+open until the release
 
 **Reference**: [#24 Add a file-watch service with the model of `@cordisjs/fs`](https://github.com/uclatommy/pycordis/issues/24)
 
@@ -423,7 +423,7 @@ change.
 - **Optional**: `watchdog`, through the extra `pycordis2[watchdog]`. Reason: native file events
   on Linux, macOS, and Windows, with no platform code in pycordis. The maintainer approved it in
   Critical Rule 2. The `dev` group also installs it.
-- **Spec 2 of 2**: the [Hmr Import Thread](hmr_import_thread.md) spec changes
+- **Spec 2 of 2**: the [Hmr Import Thread](../hmr_import_thread.md) spec changes
   `Hmr._apply`, and this spec does not touch it. The two specs can merge in either order. This
   spec goes first because the issue that asks for it has the higher priority. With
   `run_imports`, owner steps run during a transaction, so `change` events arrive while a flush
@@ -1021,7 +1021,7 @@ observers
 - The push run of a `feature/*` branch calculated `0.4.0-filewatch.1`, which `uv version`
   rejects as not PEP 440. The pull-request run has the label `alpha` already
 
-**Status**: ⏳ In progress
+**Status**: ✅ Completed
 
 **Changed**:
 
@@ -1051,11 +1051,33 @@ observers
 
 **Tests**:
 
-- To be filled in when the CI jobs pass
+- `uv run pytest`: 1926 passed on macOS; `ruff check`, `ruff format --check`, and
+  `zensical build --strict` are clean
+- CI of the pull request: every job passes (lint, docs, build, and the test jobs for Python 3.12,
+  3.13, and 3.14 on Linux, Windows, and macOS)
+- New cases: the case-folding rule of `resolve` (`test_fs.py`), a deleted file reports the watch of
+  the file and of its directory (`test_fs_node_watch.py`), and a deleted module file is not
+  retried (`test_hmr_watch.py`). The first and the last fail without their fix
+- Changed harness: `Harness.watch` waits for `ready`, and `wait_for_change` writes the file
+  again while no report arrives
 
 **Deviations**:
 
-- To be filled in when the CI jobs pass
+- The plan listed no deletion rule. The first CI run showed that Linux and Windows report a move
+  out of the watched tree as a deletion, and the maintainer changed Decision 10: a deleted file
+  is a change. `retry_paths` skips a module whose file is gone, so `Hmr` does not retry a deleted
+  module file in each batch
+- The plan proposed a divergence row and a `skipif` for a watched file that a link to a
+  directory replaces. The deletion rule makes the scenario report on every platform, so neither
+  is needed; the ledger note and the `fs-watchdog` row state the limit of an observer of one
+  directory per watch
+- From Python 3.13, a path without a drive is not absolute on Windows. The user guide examples
+  and the thread tests build absolute paths with `os.path`
+- `test_several_reports_of_one_file_cause_one_change` failed once on Linux 3.13 with two reports,
+  and passed on the next run. It stays unchanged; a repeat failure needs a wider coalescing
+  window or a looser test
+- `GitVersion.yml` is outside the file list: the push run of a `feature/*` branch gave a version
+  that `uv version` rejects
 
 ## Code Standards
 
