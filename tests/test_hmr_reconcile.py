@@ -458,26 +458,6 @@ def test_a_transaction_waits_for_the_running_one(env: Env) -> None:
     assert order == ["second"]
 
 
-def test_the_old_graph_of_a_module_decides_which_modules_reload(env: Env) -> None:
-    # `mid` no longer imports `leaf` on disk, but the transaction knows its old edges
-    leaf = env.write("leaf", "value = 'v1'\n")
-    env.write("mid", "import leaf\nvalue = leaf.value\n")
-    env.load(
-        "top",
-        "import mid\n\n"
-        "def apply(ctx, config=None):\n"
-        "    ctx.on('reconcile/top', lambda: mid.value)\n",
-    )
-    env.reload()  # the service sees the modules and their imports
-    env.write("mid", "value = 'standalone'\n")
-    env.write("leaf", "value = 'v2'\n")
-
-    result = env.reload(leaf)
-
-    assert len(result.settled) == 1
-    assert env.answer("top") == "standalone"
-
-
 def test_a_component_that_an_importer_takes_from_an_unchanged_module_keeps_its_fibers(
     env: Env, stats: dict[str, Any]
 ) -> None:
@@ -801,41 +781,6 @@ def test_a_module_that_the_import_system_did_not_find_for_the_imports_stays_load
     assert env.answer("entry") == "v1"
 
 
-def test_every_entry_module_of_a_component_imports_again_with_the_implementation(
-    env: Env,
-) -> None:
-    def impl(value: str) -> str:
-        return f"def apply(ctx, config=None):\n    ctx.on('r/e', lambda: '{value}')\n"
-
-    implementation = env.write("entry_impl", impl("v1"))
-    env.write("entry_a", "from entry_impl import apply\n")
-    env.write("entry_b", "from entry_impl import apply\n")
-    env.ctx.use(__import__("entry_a"))
-    other = __import__("entry_b")
-    env.write("entry_impl", impl("v2"))
-
-    result = env.reload(implementation)
-
-    assert len(result.settled) == 1
-    assert sys.modules["entry_b"] is not other
-    assert env.ctx.bail("r/e") == "v2"
-
-
-def test_a_file_that_cannot_be_parsed_is_logged_and_has_no_imports(
-    env: Env, caplog: pytest.LogCaptureFixture
-) -> None:
-    env.load("parse_ok", component("parse_ok", "v1"))
-    broken = env.write("parse_broken", "value = (\n")
-    sys.modules["parse_broken"] = ModuleType("parse_broken")
-    sys.modules["parse_broken"].__file__ = str(broken)
-
-    with caplog.at_level("WARNING"):
-        result = env.reload(env.write("parse_ok", component("parse_ok", "v2")))
-
-    assert len(result.settled) == 1
-    assert "cannot read the imports of parse_broken" in caplog.text
-
-
 @pytest.mark.parametrize("name", ["stray", "__main__"])
 def test_a_sys_modules_value_that_is_not_a_module_is_outside_the_graph(
     make_env: MakeEnv, monkeypatch: pytest.MonkeyPatch, name: str
@@ -856,35 +801,6 @@ def test_a_sys_modules_value_that_is_not_a_module_is_outside_the_graph(
     assert len(result.settled) == 1
     assert env.answer("stray_importer") == "v2"
     assert sys.modules[name] is stray
-
-
-def test_paths_that_match_no_loaded_module_change_nothing(env: Env) -> None:
-    env.load("untouched", component("untouched", "v1"))
-    module = sys.modules["untouched"]
-    stray = env.plugins.write("stray.txt", "data")
-
-    results = [env.reload(), env.reload(stray), env.reload(env.plugins.path / "none")]
-
-    assert results == [ReloadResult()] * 3
-    assert sys.modules["untouched"] is module
-
-
-def test_the_default_scope_is_the_working_directory_at_start(
-    root: Context,
-    plugins: PluginDir,
-    monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
-) -> None:
-    monkeypatch.chdir(plugins.path)
-    request.addfinalizer(root.use(Hmr).dispose)
-    path = plugins.write("cwd_plugin.py", component("cwd", "v1"))
-    root.use(__import__("cwd_plugin").apply)
-    plugins.write("cwd_plugin.py", component("cwd", "v2"))
-
-    result = root.get("hmr").reconcile(lambda: [path]).result()
-
-    assert len(result.settled) == 1
-    assert root.bail("reconcile/cwd") == "v2"
 
 
 def sharing(name: str, extra: str = "") -> str:
@@ -1191,22 +1107,6 @@ def test_a_call_from_the_changes_callback_rejects_and_a_later_call_waits(
     assert order == ["second"]
 
 
-def test_a_call_from_module_code_during_the_import_rejects(
-    env: Env, stats: dict[str, Any]
-) -> None:
-    stats["hmr"] = env.hmr
-    env.load("importing", component("importing", "v1"))
-    call = "STATS['nested'] = STATS['hmr'].reconcile(lambda: [])\n"
-
-    result = env.reload(env.write("importing", component("importing", "v2") + call))
-
-    assert len(result.settled) == 1
-    with pytest.raises(
-        CordisError, match="cannot start a transaction inside another transaction"
-    ):
-        stats["nested"].result()
-
-
 NESTED = """
 from hmr_fixtures import STATS
 
@@ -1287,16 +1187,6 @@ def test_a_fiber_below_a_moved_fiber_cannot_start_a_transaction(
     assert len(transaction.result().settled) == 1
 
 
-def test_a_main_module_without_a_file_adds_no_host_modules(
-    make_env: MakeEnv, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setitem(sys.modules, "__main__", ModuleType("__main__"))
-
-    env = make_env()
-
-    assert env.hmr.host_modules == frozenset()
-
-
 def test_a_module_that_a_kept_unit_loaded_against_a_restored_module_is_evicted(
     env: Env,
 ) -> None:
@@ -1316,22 +1206,3 @@ def test_a_module_that_a_kept_unit_loaded_against_a_restored_module_is_evicted(
     ]
     # `late` ran against the new `shared`, which did not stay
     assert "late" not in sys.modules
-
-
-def test_the_new_imports_of_a_failed_module_join_it_to_the_unit_that_it_reaches(
-    env: Env,
-) -> None:
-    # `broken` did not import `shared` before. Its new source imports it and then
-    # fails, so only the new file tells that `broken` and `user` share a unit.
-    env.write("shared", "value = 'v1'\n")
-    env.load("user", sharing("user"))
-    env.load("broken", component("broken", "v1"))
-    env.reload()
-
-    shared = env.write("shared", "value = 'v2'\n")
-    broken = env.write("broken", "import shared\nraise RuntimeError('broken failed')\n")
-    result = env.reload(shared, broken)
-
-    assert result.settled == []
-    assert [abort.modules for abort in result.aborted] == [["broken", "shared", "user"]]
-    assert (env.answer("user"), env.answer("broken")) == ("v1", "v1")

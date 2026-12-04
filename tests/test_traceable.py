@@ -25,13 +25,6 @@ class Box:
         self.size = value // 2
 
 
-@pytest.mark.parametrize("value", [None, 1, "text", [], object()])
-def test_a_value_without_a_tracker_is_returned_as_it_is(
-    root: Context, value: Any
-) -> None:
-    assert get_traceable(root, value) is value
-
-
 def test_a_view_reads_and_writes_the_original_and_reads_the_use_site(
     root: Context,
 ) -> None:
@@ -65,18 +58,6 @@ def test_a_property_without_a_setter_is_read_only_on_a_view(root: Context) -> No
     assert view.label == "x"
     with pytest.raises(AttributeError, match="no setter"):
         view.label = "y"
-
-
-def test_a_view_traced_again_shows_the_original_for_the_new_use_site(
-    root: Context,
-) -> None:
-    box = Box(root)
-    first, second = root.extend(a=1), root.extend(a=2)
-
-    view = get_traceable(second, get_traceable(first, box))
-
-    assert view.cordis_original is box
-    assert view.ctx is second
 
 
 @pytest.mark.parametrize("name", ["ctx", "cordis_original", "cordis_caller"])

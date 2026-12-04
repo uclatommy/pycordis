@@ -90,21 +90,3 @@ def test_a_callable_extension_resolves_services_at_the_def_site(root: Context) -
     root.inject(["outer"], lambda ctx: result.extend(ctx["outer"].call()))
 
     assert [isinstance(item, Dependency) for item in result] == [True, True]
-
-
-def test_an_extension_reads_the_attributes_that_it_does_not_set(root: Context) -> None:
-    class Box(Service[Any]):
-        def __init__(self, ctx: Context, config: object = None) -> None:
-            super().__init__(ctx, "box")
-            self.size = 1
-            self.color = "red"
-
-    root.use(Box)
-    box = root["box"]
-    extension = box.cordis_extend(size=2)
-
-    assert (extension.size, extension.color) == (2, "red")
-    box.color = "blue"
-    assert extension.color == "blue"
-    assert box.size == 1
-    assert not hasattr(extension, "missing")

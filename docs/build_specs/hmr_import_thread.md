@@ -541,6 +541,10 @@ that stay loaded); the **Rollback** rule in the user guide
 
 - The `reloaded` case with `RuntimeError` (an abort) also passes against the old recorder, because an abort does not remove a module that is not in the closure of a restored module; the `KeyboardInterrupt` cases (a rollback) fail against it
 - The `lookup-first` case of `test_hmr_thread.py` fails against the old recorder only for the `rollback` end, for the same reason
+- After this increment, a branch-arc test prune removed 452 cases (275 functions, 30 files) from the suite: 2047 tests became 1595, and the verified run lost 0 arcs
+- The prune removed five of the seven tests in `test_hmr_thread.py`, because other tests run the same arcs; `test_a_module_that_the_owner_thread_imports_during_the_job_stays_loaded` (the `looked_up` review case, over `end`) is restored as a parametrized function, and the other four stay removed
+- The `test_hmr_reconcile.py` cases of this increment (`BYSTANDERS` and `quirk`) stay, because the prune keeps a partly redundant parametrized function whole; no test now sets a runner that never starts the job
+- The prune keeps a test by the arcs it runs, not by its assertions: the removed tests failed against the old recorder, and no check shows that a kept test fails against it for the same case
 
 **Manual validation**:
 

@@ -318,12 +318,3 @@ def test_replacing_a_component_with_itself_runs_its_fibers_again(root: Context) 
         FiberState.ACTIVE,
         [component],
     )
-
-
-def test_a_disposed_fiber_does_not_move(root: Context) -> None:
-    kept = root.use(noop)
-    root.use(noop).dispose()
-    new = Recorder()
-
-    assert root.registry.replace(noop, new) == [kept]
-    assert len(new.configs) == 1

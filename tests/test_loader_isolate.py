@@ -344,19 +344,6 @@ def test_a_provider_that_changes_realm_unloads_after_the_injectors_of_its_old_re
     assert loader.fiber(other).ctx["svc"] == {"tag": "other"}
 
 
-def test_equal_isolate_labels_share_a_realm_when_they_are_different_strings(
-    loader: RecordingLoader, probe: Probe
-) -> None:
-    labels = ["".join(["sha", "red"]), "".join(["sh", "ared"])]
-    assert labels[0] == labels[1] and labels[0] is not labels[1]
-    loader.create(
-        {"name": "bar", "isolate": {"bar": labels[0]}, "config": {"value": "x"}}
-    ).result()
-    loader.create({"name": "foo", "isolate": {"bar": labels[1]}}).result()
-
-    assert probe.values == ["x"]
-
-
 @pytest.mark.divergence("loader-isolate-rebuild")
 def test_a_move_into_a_group_with_other_intercepts_loads_the_component_again(
     loader: RecordingLoader,

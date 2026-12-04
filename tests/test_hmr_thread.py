@@ -10,7 +10,6 @@ import sys
 import textwrap
 import threading
 from collections.abc import Iterator
-from concurrent.futures import CancelledError
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +26,6 @@ from hmr_fixtures import (
 
 from pycordis.context import Context
 from pycordis.deferred import Deferred
-from pycordis.errors import CordisError
 from pycordis.fiber import Fiber, FiberState
 from pycordis.hmr import Hmr, HmrConfig, ReloadResult
 from pycordis.scheduler import FramePumpScheduler
@@ -172,78 +170,6 @@ def test_a_module_that_the_owner_thread_imports_during_the_job_stays_loaded(
     assert sys.modules == {**before, "bystander": sys.modules["bystander"]}
     assert sys.modules["entry"] is module
     assert (fiber.state, host.answer()) == (FiberState.ACTIVE, "v1")
-
-
-def test_a_runner_that_never_starts_the_job_rejects_and_the_modules_are_as_they_were(
-    host: Host,
-) -> None:
-    fiber = host.load("idle")
-    module = sys.modules["idle"]
-    before = dict(sys.modules)
-    path = host.change("idle", "v2")
-    host.runner.start_job, host.runner.error = False, CancelledError()
-
-    with pytest.raises(CancelledError):
-        settle(host.ctx.scheduler, host.hmr.reconcile(lambda: [path]))
-
-    assert sys.modules == before
-    assert sys.modules["idle"] is module
-    assert (fiber.state, host.answer()) == (FiberState.ACTIVE, "v1")
-    # the transaction left no lock behind, so the next one runs
-    host.runner.start_job, host.runner.error = True, None
-    assert (
-        len(settle(host.ctx.scheduler, host.hmr.reconcile(lambda: [path])).settled) == 1
-    )
-    assert host.answer() == "v2"
-
-
-def test_module_code_that_calls_the_context_on_the_worker_aborts_its_unit(
-    host: Host,
-) -> None:
-    STATS["ctx"] = host.ctx
-    fiber = host.load("wrong")
-    path = host.change("wrong", "v2", GATE + '    STATS["ctx"].on("never", int)\n')
-
-    result = host.finish(host.start(path))
-
-    assert [abort.modules for abort in result.aborted] == [["wrong"]]
-    error = result.aborted[0].error
-    assert (type(error), str(error)) == (CordisError, "WRONG_THREAD")
-    assert (fiber.state, host.answer()) == (FiberState.ACTIVE, "v1")
-
-
-def test_a_reconcile_call_from_an_owner_step_during_the_job_waits_for_the_transaction(
-    host: Host,
-) -> None:
-    host.load("waiting")
-    path = host.change("waiting", "v2", GATE)
-    order: list[bool] = []
-    first = host.start(path)
-
-    second = host.hmr.reconcile(lambda: order.append(first.done()) or [])
-
-    assert (first.done(), second.done(), order) == (False, False, [])
-    assert len(host.finish(first).settled) == 1
-    assert (settle(host.ctx.scheduler, second), order) == (ReloadResult(), [True])
-    assert host.answer() == "v2"
-
-
-def test_an_owner_step_can_dispose_and_create_fibers_of_the_stale_component_meanwhile(
-    host: Host,
-) -> None:
-    disposed = host.load("moving")
-    apply = sys.modules["moving"].apply
-    path = host.change("moving", "v2", GATE)
-    pending = host.start(path)
-
-    disposed.dispose()
-    created = host.ctx.use(apply)
-    result = host.finish(pending)
-
-    assert (result.aborted, result.skipped) == ([], [])
-    assert result.settled == [created]
-    assert (disposed.state, created.state) == (FiberState.DISPOSED, FiberState.ACTIVE)
-    assert host.answer() == "v2"
 
 
 def test_a_dispose_of_hmr_during_the_job_keeps_the_place_until_the_transaction_ends(

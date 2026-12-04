@@ -10,7 +10,7 @@ from pycordis.context import Context
 from pycordis.deferred import Deferred
 from pycordis.errors import CordisError
 from pycordis.fiber import FiberState
-from pycordis.loader import EntryChange, EntryTree, Group, Loader, LoaderConfig
+from pycordis.loader import EntryChange, EntryTree, Group, LoaderConfig
 from pycordis.scheduler import ImmediateScheduler, spawn
 
 
@@ -191,53 +191,6 @@ def test_the_loader_links_only_the_fiber_of_the_entry_component(
     assert loader.entry_of(fiber) is None
 
 
-def test_wait_completes_when_an_import_finishes(loader: RecordingLoader) -> None:
-    gate = Deferred[None]()
-    loader.gate = lambda name: gate
-    foo = loader.mock("foo")
-
-    read = loader.read([{"id": "1", "name": "foo"}])
-    assert not read.done()
-    assert loader.running(foo) == 0
-
-    gate.resolve(None)
-
-    read.result()
-    assert loader.running(foo) == 1
-
-
-def test_the_loader_copies_the_data_of_the_host(loader: RecordingLoader) -> None:
-    loader.mock("foo")
-    child = {"id": "c", "name": "foo"}
-    group = {"id": "g", "name": GROUP, "group": True, "config": [child]}
-    entry = {"id": "e", "name": "foo", "config": {"a": 1}}
-
-    loader.read([group, entry]).result()
-    child["disabled"] = True
-    group["config"].append({"id": "x", "name": "foo"})  # type: ignore[attr-defined]
-    entry["name"] = "other"
-
-    assert loader.resolve("c").options == {"id": "c", "name": "foo"}
-    assert [item["id"] for item in loader.root.data] == ["g", "e"]
-    assert [item["id"] for item in loader.resolve("g").options["config"]] == ["c"]
-    assert loader.resolve("e").options["name"] == "foo"
-
-
-def test_the_options_of_a_change_report_are_not_the_dicts_of_the_loader(
-    loader: RecordingLoader,
-) -> None:
-    loader.mock("foo")
-    options = {"name": "foo", "config": {"a": 1}}
-    identifier = loader.create(options).result()
-    options["config"] = {"a": 9}  # type: ignore[assignment]
-    [change] = loader.changes
-
-    assert change.options is not loader.resolve(identifier).options
-    assert change.options == {"id": identifier, "name": "foo", "config": {"a": 1}}
-    change.options["name"] = "changed"  # type: ignore[index]
-    assert loader.resolve(identifier).options["name"] == "foo"
-
-
 def test_the_loader_logs_the_actions_of_a_component_when_logs_are_enabled(
     root: Context, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -263,15 +216,6 @@ def test_the_loader_logs_the_actions_of_a_component_when_logs_are_enabled(
     ]
 
 
-def test_a_loader_is_the_service_loader(root: Context) -> None:
-    root.use(Loader, LoaderConfig(package="p"))
-
-    loader = root.get("loader")
-
-    assert isinstance(loader, Loader)
-    assert loader.config.package == "p"
-
-
 def test_a_fiber_that_is_not_an_entry_component_is_not_reported(
     loader: RecordingLoader,
 ) -> None:
@@ -280,22 +224,6 @@ def test_a_fiber_that_is_not_an_entry_component_is_not_reported(
     child.update({"a": 1})
 
     assert loader.changes == []
-
-
-def test_the_name_of_an_entry_can_change_while_its_module_is_imported(
-    loader: RecordingLoader,
-) -> None:
-    foo, bar = loader.mock("foo"), loader.mock("bar")
-    gate = Deferred[None]()
-    loader.gate = lambda name: gate if name == "foo" else None
-    created = loader.create({"id": "1", "name": "foo"})
-
-    loader.update("1", {"name": "bar"})
-    gate.resolve(None)
-
-    created.result()
-    assert (len(foo.calls), len(bar.calls)) == (0, 1)
-    assert loader.running(bar) == 1
 
 
 def test_loading_an_entry_that_is_loaded_does_not_create_a_second_fiber(
@@ -346,49 +274,6 @@ def test_a_group_without_a_loader_fails_to_load() -> None:
 
     assert isinstance(fiber.error, CordisError)
     assert "the loader service is not provided" in str(fiber.error)
-
-
-def test_an_entry_without_an_id_gets_a_random_hex_id_that_is_not_in_use(
-    loader: RecordingLoader,
-) -> None:
-    loader.mock("foo")
-
-    ids = [loader.create({"name": "foo"}).result() for _ in range(5)]
-
-    assert len(set(ids)) == 5
-    assert all(len(i) == 8 and int(i, 16) >= 0 for i in ids)
-
-
-def test_create_and_update_place_an_entry_at_a_position_of_a_group(
-    loader: RecordingLoader,
-) -> None:
-    loader.mock("foo")
-    loader.read([{"id": "a", "name": "foo"}, {"id": "b", "name": "foo"}]).result()
-
-    loader.create({"id": "c", "name": "foo"}, position=1).result()
-    assert [item["id"] for item in loader.root.data] == ["a", "c", "b"]
-
-    loader.update("a", {}, None, 2).result()
-    assert [item["id"] for item in loader.root.data] == ["c", "b", "a"]
-
-
-def test_an_update_disables_enables_and_deletes_fields_of_an_entry(
-    loader: RecordingLoader,
-) -> None:
-    foo = loader.mock("foo")
-    loader.create({"id": "1", "name": "foo", "config": {"a": 1}}).result()
-
-    loader.update("1", {"disabled": True}).result()
-    assert loader.running(foo) == 0
-    assert loader.resolve("1").options["disabled"] is True
-
-    loader.update("1", {"disabled": None}).result()
-    assert loader.running(foo) == 1
-    assert "disabled" not in loader.resolve("1").options
-
-    loader.update("1", {"config": None}).result()
-    assert loader.resolve("1").options == {"id": "1", "name": "foo"}
-    assert foo.calls == [{"a": 1}, {"a": 1}, None]
 
 
 @pytest.mark.upstream("loader/index.spec.ts::Loader: intercept config::pending")

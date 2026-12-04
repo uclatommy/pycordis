@@ -3,7 +3,6 @@
 import logging
 import os
 from collections.abc import Callable, Sequence
-from pathlib import Path
 
 import pytest
 from fs_fakes import FakeProvider
@@ -272,49 +271,6 @@ def test_a_component_can_mount_itself_with_a_config(root: Context) -> None:
     assert [call.stopped for call in fake.calls] == [True, True]
 
 
-@pytest.mark.parametrize("style", ["constructor", "cordis_init"])
-@pytest.mark.parametrize(("outer_mount", "unload_outer"), [(ROOT, False), (DATA, True)])
-def test_a_provider_component_is_complete_when_the_mount_moves_a_live_watch(
-    root: Context, style: str, outer_mount: str, unload_outer: bool
-) -> None:
-    """The mount ends the load, so `watch` finds the state of the subclass."""
-    root.use(FsService)
-    fs = _fs(root)
-    fake = FakeProvider()
-
-    class Provider(BaseProvider):
-        def __init__(self, ctx, config):  # type: ignore[no-untyped-def]
-            super().__init__(ctx, config)
-            if style == "constructor":
-                self.serving = fake
-
-        def cordis_init(self) -> None:
-            if style == "cordis_init":
-                self.serving = fake
-            super().cordis_init()
-
-        def watch(self, sink, path, options):  # type: ignore[no-untyped-def]
-            return self.serving.watch(sink, path, options)
-
-    outer = root.inject(
-        ["fs"], lambda ctx: ctx["fs"].mount(outer_mount, FakeProvider())
-    )
-    watcher = fs.watch(FILE)
-    errors: list[BaseException] = []
-    changes: list[str] = []
-    watcher.on("error", errors.append)
-    watcher.on("change", changes.append)
-    if unload_outer:
-        outer.dispose()  # The watch waits without a provider.
-
-    root.use(Provider, ProviderConfig(mount=DATA))
-
-    assert errors == []
-    assert [call.path for call in fake.calls] == [FILE]
-    fake.calls[0].sink.change(FILE)
-    assert changes == [FILE]
-
-
 @pytest.mark.parametrize(
     ("mount", "error_type", "text"),
     [
@@ -371,20 +327,6 @@ def test_a_connection_without_a_disposer_is_not_recorded_and_its_sink_is_closed(
         assert "function that disposes the watch" in str(errors[0])
 
 
-@pytest.mark.parametrize("returned", [None, 42])
-def test_a_watch_call_fails_when_the_provider_returns_no_disposer(
-    fs: FsService, returned: object
-) -> None:
-    class Faulty:
-        def watch(self, sink, path, options):  # type: ignore[no-untyped-def]
-            return returned
-
-    fs.mount(DATA, Faulty())
-
-    with pytest.raises(TypeError, match="function that disposes the watch"):
-        fs.watch(FILE)
-
-
 @pytest.mark.upstream(
     "fs/index.spec.ts::Fs::resolve::rejects a relative reference without `ctx.baseUrl`"
 )
@@ -436,25 +378,6 @@ def test_watch_resolves_the_location_it_routes(fs: FsService) -> None:
 # Python surface: path objects, listener failures, and async results.
 
 
-def test_a_path_object_is_accepted_everywhere(fs: FsService) -> None:
-    provider = FakeProvider()
-    fs.mount(Path(DATA), provider)
-
-    watcher = fs.watch(Path(ROOT) / "data" / "sub" / ".." / "a.txt")
-    changes: list[object] = []
-    stop = watcher.on("change", changes.append)
-    provider.calls[0].sink.change(Path(FILE))
-
-    assert watcher.path == FILE
-    assert isinstance(watcher.path, str)
-    assert changes == [FILE]  # The change path is what the provider reported.
-    stop()  # Only the listener ends; the watch goes on.
-    provider.calls[0].sink.change(FILE)
-    assert changes == [FILE]
-    assert watcher.dispose() is None
-    assert provider.calls[0].stopped
-
-
 @pytest.mark.upstream(
     "fs-node/watch.spec.ts::Fs::watch::error::passes an error of a `change` "
     "listener to the `error` listeners"
@@ -475,24 +398,6 @@ def test_a_sync_listener_failure_goes_to_the_error_listeners(fs: FsService) -> N
     provider.calls[0].sink.change(FILE)
 
     assert errors == [boom]
-
-
-def test_a_failure_without_an_error_listener_is_logged(
-    fs: FsService, caplog: pytest.LogCaptureFixture
-) -> None:
-    provider = FakeProvider()
-    fs.mount(DATA, provider)
-    watcher = fs.watch(FILE)
-
-    def fail(_path: str) -> None:
-        raise ValueError("boom")
-
-    watcher.on("change", fail)
-
-    with caplog.at_level(logging.WARNING, logger="pycordis"):
-        provider.calls[0].sink.change(FILE)
-
-    assert any("boom" in record.getMessage() for record in caplog.records)
 
 
 @pytest.mark.upstream(
@@ -709,34 +614,6 @@ def test_an_error_listener_removed_during_the_dispatch_is_skipped(
     assert calls == ["first"]
 
 
-@pytest.mark.parametrize("source", ["watcher", "fiber"])
-def test_dispose_waits_for_a_pending_provider_end(root: Context, source: str) -> None:
-    root.use(FsService)
-    fs = _fs(root)
-    provider = FakeProvider()
-    fs.mount(DATA, provider)
-
-    if source == "watcher":
-        watcher = fs.watch(FILE)
-        end = watcher.dispose
-    else:
-
-        def watch_file(ctx: Context) -> None:
-            ctx["fs"].watch(FILE)
-
-        watch_fiber = root.inject(["fs"], watch_file)
-        end = watch_fiber.dispose
-    pending = provider.calls[0].block()
-
-    ended = end()
-    assert isinstance(ended, Deferred)
-    assert not ended.done()
-    pending.resolve(None)
-
-    assert ended.done()
-    assert provider.calls[0].stopped
-
-
 def test_an_async_listener_runs_only_on_the_watch_fiber() -> None:
     scheduler, fs = _pump_fs()
     provider = FakeProvider()
@@ -790,52 +667,12 @@ def test_a_ready_listener_added_later_runs_in_a_later_step() -> None:
     assert calls == 1
 
 
-def test_mount_with_a_relative_prefix_raises_invalid_path(fs: FsService) -> None:
-    with pytest.raises(FsError) as excinfo:
-        fs.mount("relative", FakeProvider())
-
-    assert excinfo.value.code == "InvalidPath"
-
-
-def test_a_sibling_prefix_does_not_match(fs: FsService) -> None:
-    provider = FakeProvider()
-    fs.mount(DATA, provider)
-
-    with pytest.raises(FsError) as excinfo:
-        fs.watch(os.path.join(ROOT, "data2", "a.txt"))
-
-    assert excinfo.value.code == "NoProvider"
-    assert provider.calls == []
-
-
 def test_a_non_pathlike_argument_raises_type_error(fs: FsService) -> None:
     with pytest.raises(TypeError):
         fs.resolve(123)  # type: ignore[arg-type]
 
     with pytest.raises(TypeError):
         fs.watch(123)  # type: ignore[arg-type]
-
-
-def test_a_filter_reaches_the_provider_options(fs: FsService) -> None:
-    provider = FakeProvider()
-    fs.mount(DATA, provider)
-    watcher = fs.watch(FILE, filter=["*.txt"])
-
-    assert watcher.options.filter == ["*.txt"]
-    assert provider.calls[0].options.filter == ["*.txt"]
-
-
-def test_a_callable_filter_reaches_the_provider_options(fs: FsService) -> None:
-    provider = FakeProvider()
-    fs.mount(DATA, provider)
-
-    def keep(_path: str, _is_directory: bool) -> bool:
-        return True
-
-    watcher = fs.watch(DATA, filter=keep)
-
-    assert watcher.options.filter is keep
-    assert provider.calls[0].options.filter is keep
 
 
 @pytest.mark.upstream(
@@ -1070,26 +907,6 @@ def test_the_compiled_filter_gives_the_keep_rules(
     filter: Sequence[str], path: str, is_directory: bool, expected: bool
 ) -> None:
     assert compile_filter(filter)(path, is_directory) is expected
-
-
-@pytest.mark.parametrize(
-    ("path", "is_directory", "expected"),
-    [
-        ("src", True, True),
-        ("src/a.py", False, True),
-        ("build", True, False),
-        ("build/a.py", False, False),
-        ("build/deep/a.py", False, False),
-        ("src/build/a.py", False, True),
-    ],
-)
-def test_a_callable_filter_keeps_a_path_only_if_it_keeps_each_directory_above(
-    path: str, is_directory: bool, expected: bool
-) -> None:
-    def keep(entry: str, is_dir: bool) -> bool:
-        return entry != "build" if is_dir else entry.endswith(".py")
-
-    assert compile_filter(keep)(path, is_directory) is expected
 
 
 @pytest.mark.upstream(

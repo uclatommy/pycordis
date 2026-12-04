@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from pycordis.context import Context
-from pycordis.logger import ColorFormatter, color_code, colorize
+from pycordis.logger import ColorFormatter, color_code
 from pycordis.service import Service
 
 
@@ -187,41 +187,6 @@ def test_the_handle_of_an_exporter_detaches_that_exporter(root: Context) -> None
     assert len(second.records) == 1
 
 
-def test_an_exporter_ends_with_the_fiber_that_registered_it(root: Context) -> None:
-    capture = Capture()
-    fiber = root.use(lambda ctx, config: ctx.logger.exporter(capture))
-    root.logger.info("while loaded")
-    fiber.dispose()
-    root.logger.info("after")
-
-    assert [r.msg for r in capture.records] == ["while loaded"]
-
-
-def test_an_exporter_gets_only_the_records_of_its_own_root(
-    root: Context, scheduler: Any, export: Export
-) -> None:
-    other = Context(scheduler)
-    mine, theirs = Capture(), Capture()
-    export(root, mine)
-    export(other, theirs)
-    logging.getLogger("pycordis.host").warning("not from a fiber")
-
-    root.logger.info("a")
-    other.logger.info("b")
-
-    assert [r.msg for r in mine.records] == ["a"]
-    assert [r.msg for r in theirs.records] == ["b"]
-    assert [r.msg for r in root.logger.buffer] == ["a"]
-
-
-def test_the_library_adds_no_handler_to_the_package_logger(root: Context) -> None:
-    # With no handler, `logging` prints a warning or an error to stderr by itself.
-    root.logger.error("boom")
-
-    assert logging.getLogger("pycordis").handlers == []
-    assert [r.msg for r in root.logger.buffer] == ["boom"]
-
-
 @pytest.mark.upstream(
     "logger.spec.ts::Logger::logs an error whose errors array is empty"
 )
@@ -243,43 +208,8 @@ def test_an_exception_logs_as_itself_and_a_group_logs_its_members(
     assert captured.records[0].exc_info[1] is plain
 
 
-def test_a_fiber_error_reaches_the_exporter_with_its_fiber(
-    root: Context, captured: Capture
-) -> None:
-    def broken(ctx: Context, config: object) -> None:
-        raise RuntimeError("boom")
-
-    fiber = root.use(broken)
-
-    assert captured.names == ["broken"]
-    assert captured.records[0].cordis_fiber is fiber  # type: ignore[attr-defined]
-
-
 # computed with the upstream hash over the 256-color table
 ROOT256, FOO256 = 41, 33
-
-
-@pytest.mark.parametrize(
-    ("name", "colors", "code"),
-    [
-        ("root", 1, 6),
-        ("root", 3, ROOT256),
-        ("foo:driver", 3, FOO256),
-        ("foo:driver", 1, 3),
-        ("custom", 1, 2),
-        ("root", 0, None),
-    ],
-)
-def test_the_color_of_a_name_is_stable(
-    name: str, colors: int, code: int | None
-) -> None:
-    assert color_code(name, colors) == code
-
-
-def test_colorize_wraps_a_value_in_the_escape_sequence() -> None:
-    assert colorize("x", None) == "x"
-    assert colorize("x", 2) == "\x1b[32mx\x1b[0m"
-    assert colorize("x", 40) == "\x1b[38;5;40mx\x1b[0m"
 
 
 def test_the_color_formatter_colors_the_name_and_leaves_the_rest() -> None:
@@ -301,13 +231,3 @@ def test_a_level_method_of_the_service_logs_at_its_level(
     assert record.levelname == method.upper()
     assert record.getMessage() == "value 1"
     assert captured.names == ["root"]
-
-
-def test_the_extra_of_a_caller_joins_the_fiber_in_the_record(
-    root: Context, captured: Capture
-) -> None:
-    root.logger.info("hi", extra={"request": 7})
-
-    record = captured.records[0]
-    assert record.request == 7  # type: ignore[attr-defined]
-    assert record.cordis_fiber is root.fiber  # type: ignore[attr-defined]

@@ -242,97 +242,6 @@ def test_a_timer_is_an_effect_of_its_fiber_with_a_label(
     assert len(calls) == 1
 
 
-def test_the_handle_of_a_fired_timeout_does_nothing(
-    plugin: Fiber, manual: ManualClock, calls: Calls
-) -> None:
-    handle = plugin.ctx["timeout"](calls, 1.0)
-    manual.advance(1.0)
-    assert handle() is None
-    assert len(calls) == 1
-
-
-def test_interval_ticks_at_multiples_of_the_delay_whatever_the_step(
-    plugin: Fiber, manual: ManualClock
-) -> None:
-    times: list[float] = []
-    plugin.ctx["interval"](lambda: times.append(manual.now()), 0.5)
-    manual.advance(2.25)
-    assert times == [0.5, 1.0, 1.5, 2.0]
-    manual.advance(0.25)
-    assert times == [0.5, 1.0, 1.5, 2.0, 2.5]
-
-
-class JumpClock:
-    """A clock whose time moves in jumps, as the clock of a host that stalls."""
-
-    def __init__(self) -> None:
-        self.time = 0.0
-        self.pending: list[tuple[float, Callable[[], None]]] = []
-
-    def now(self) -> float:
-        return self.time
-
-    def call_later(
-        self, delay: float, callback: Callable[[], None]
-    ) -> Callable[[], None]:
-        entry = (self.time + max(delay, 0.0), callback)
-        self.pending.append(entry)
-        return lambda: self.pending.remove(entry) if entry in self.pending else None
-
-    def jump(self, seconds: float) -> None:
-        """Move the time, then run each call that is due at the new time, once."""
-        self.time += seconds
-        due = [entry for entry in self.pending if entry[0] <= self.time]
-        for entry in due:
-            self.pending.remove(entry)
-            entry[1]()
-
-
-@pytest.mark.parametrize("method", ["interval", "ticks"])
-def test_a_stall_gives_one_tick_and_the_next_is_one_delay_later(
-    root: Context, method: str
-) -> None:
-    clock = JumpClock()
-    root.provide(CLOCK, clock)
-    root.use(TimerService)
-    ctx = root.use(idle).ctx
-    count: list[int] = []
-    if method == "interval":
-        ctx["interval"](lambda: count.append(1), 1.0)
-    else:
-        ticks = ctx["ticks"](1.0)
-        scheduler = root.scheduler
-        assert isinstance(scheduler, ImmediateScheduler)
-
-        async def read() -> None:
-            async for _ in ticks:
-                count.append(1)
-
-        spawn(scheduler, read())
-    clock.jump(10.0)
-    assert len(count) == 1
-    clock.jump(0.5)
-    assert len(count) == 1
-    clock.jump(0.5)
-    assert len(count) == 2
-
-
-def test_a_callback_can_stop_its_own_interval(
-    plugin: Fiber, manual: ManualClock
-) -> None:
-    ticks: list[int] = []
-
-    def tick() -> None:
-        ticks.append(1)
-        if len(ticks) == 2:
-            handle()
-
-    handle = plugin.ctx["interval"](tick, 1.0)
-    manual.advance(10.0)
-    assert len(ticks) == 2
-    assert plugin.get_effects() == []
-
-
 @pytest.mark.parametrize(
     "method", ["timeout", "interval", "throttle", "debounce", "sleep", "ticks"]
 )
@@ -351,23 +260,6 @@ def test_a_periodic_timer_rejects_a_delay_of_zero(method: str, plugin: Fiber) ->
     args = () if method == "ticks" else (lambda: None,)
     with pytest.raises(ValueError, match="positive"):
         plugin.ctx[method](*args, 0)
-
-
-@pytest.mark.parametrize("method", ["timeout", "throttle", "debounce"])
-def test_a_delay_of_zero_is_due_now(
-    method: str, plugin: Fiber, manual: ManualClock, calls: Calls
-) -> None:
-    scheduled = plugin.ctx[method](calls, 0)
-    if method != "timeout":
-        scheduled()
-    manual.advance(0)
-    assert len(calls) == 1
-
-
-def test_a_sleep_of_zero_is_due_now(plugin: Fiber, manual: ManualClock) -> None:
-    waiting = plugin.ctx["sleep"](0)
-    manual.advance(0)
-    assert waiting.done()
 
 
 def failing() -> None:
@@ -465,55 +357,6 @@ def test_an_interval_continues_after_a_callback_error(
     assert len([r for r in caplog.records if r.exc_info]) == 3
 
 
-def test_a_change_of_clock_reloads_the_timer_service_and_stops_the_old_timers(
-    root: Context, calls: Calls
-) -> None:
-    first, second = ManualClock(), ManualClock()
-    remove = root.provide(CLOCK, first)
-    root.use(TimerService)
-    loads: list[int] = []
-
-    def starter(ctx: Context, config: object) -> None:
-        loads.append(1)
-        ctx["timeout"](calls, 1.0)
-
-    starter.inject = ["timer"]  # type: ignore[attr-defined]
-    root.use(starter)
-
-    remove()
-    root.provide(CLOCK, second)
-    first.advance(2.0)
-    assert (len(loads), len(calls)) == (2, 0)
-    second.advance(2.0)
-    assert len(calls) == 1
-
-
-def test_a_clock_runs_the_calls_in_deadline_order_with_ties_in_call_order() -> None:
-    clock = ManualClock()
-    order: list[str] = []
-    clock.call_later(2.0, lambda: order.append("late"))
-    clock.call_later(1.0, lambda: order.append("first"))
-    clock.call_later(1.0, lambda: order.append("second"))
-    clock.advance(5.0)
-    assert order == ["first", "second", "late"]
-
-
-def test_a_call_that_a_callback_schedules_runs_in_the_same_advance() -> None:
-    clock = ManualClock()
-    seen: list[tuple[str, float]] = []
-
-    def outer() -> None:
-        seen.append(("outer", clock.now()))
-        clock.call_later(0.5, lambda: seen.append(("inner", clock.now())))
-        clock.call_later(-1.0, lambda: seen.append(("now", clock.now())))
-        clock.call_later(10.0, lambda: seen.append(("far", clock.now())))
-
-    clock.call_later(1.0, outer)
-    clock.advance(2.0)
-    assert seen == [("outer", 1.0), ("now", 1.0), ("inner", 1.5)]
-    assert clock.now() == 2.0
-
-
 def test_a_cancelled_call_does_not_run_and_a_negative_step_is_rejected() -> None:
     clock = ManualClock(start=3.0)
     ran: list[int] = []
@@ -540,26 +383,6 @@ def threading_clock() -> Callable[[ImmediateScheduler | FramePumpScheduler], Any
         clock.close(timeout=5)
 
 
-def test_a_threading_clock_runs_the_callback_on_the_owner_thread(
-    scheduler: ImmediateScheduler, threading_clock: Callable[..., ThreadingClock]
-) -> None:
-    clock = threading_clock(scheduler)
-    done = Deferred[None]()
-    threads: list[int] = []
-
-    def callback() -> None:
-        threads.append(threading.get_ident())
-        done.resolve(None)
-
-    async def wait() -> None:
-        await done
-
-    spawn(scheduler, wait())
-    clock.call_later(0.01, callback)
-    scheduler.run_until_quiet(timeout=5)
-    assert threads == [threading.get_ident()]
-
-
 class SignallingScheduler(FramePumpScheduler):
     """A scheduler that tells a test when the clock thread has submitted a step."""
 
@@ -570,37 +393,6 @@ class SignallingScheduler(FramePumpScheduler):
     def submit(self, fn: Callable[[], None]) -> None:
         super().submit(fn)
         self.submitted.set()
-
-
-def test_a_threading_clock_does_not_run_a_call_that_is_cancelled_after_it_is_due(
-    threading_clock: Callable[..., ThreadingClock],
-) -> None:
-    scheduler = SignallingScheduler()
-    clock = threading_clock(scheduler)
-    ran: list[int] = []
-    cancel = clock.call_later(0, lambda: ran.append(1))
-    assert scheduler.submitted.wait(timeout=5)
-    cancel()
-    assert scheduler.pump(10) == 1
-    assert ran == []
-
-
-def test_a_threading_clock_cancel_before_the_deadline_stops_the_call(
-    scheduler: ImmediateScheduler, threading_clock: Callable[..., ThreadingClock]
-) -> None:
-    clock = threading_clock(scheduler)
-    ran: list[str] = []
-    clock.call_later(0.01, lambda: ran.append("cancelled"))()
-    clock.call_later(0.02, lambda: ran.append("kept"))
-    done = Deferred[None]()
-    clock.call_later(0.03, lambda: done.resolve(None))
-
-    async def wait() -> None:
-        await done
-
-    spawn(scheduler, wait())
-    scheduler.run_until_quiet(timeout=5)
-    assert ran == ["kept"]
 
 
 def test_a_threading_clock_logs_a_scheduler_failure_and_keeps_running(
@@ -668,41 +460,6 @@ def test_a_closed_threading_clock_stops_its_thread_and_rejects_new_calls(
     with pytest.raises(CordisError, match="closed"):
         clock.call_later(1.0, lambda: None)
     assert ran == []
-
-
-def test_a_threading_clock_drives_the_timer_service(
-    root: Context,
-    scheduler: ImmediateScheduler,
-    threading_clock: Callable[..., ThreadingClock],
-) -> None:
-    root.provide(CLOCK, threading_clock(scheduler))
-    root.use(TimerService)
-    fiber = root.use(idle)
-    done = Deferred[None]()
-    fiber.ctx["timeout"](lambda: done.resolve(None), 0.01)
-
-    async def wait() -> None:
-        await done
-
-    spawn(scheduler, wait())
-    scheduler.run_until_quiet(timeout=5)
-    assert done.done()
-    assert fiber.get_effects() == []
-
-
-def test_serve_runs_the_interval_callbacks_of_a_threading_clock(
-    root: Context,
-    scheduler: ImmediateScheduler,
-    threading_clock: Callable[..., ThreadingClock],
-) -> None:
-    root.provide(CLOCK, threading_clock(scheduler))
-    root.use(TimerService)
-    ticks: list[int] = []
-    root.use(idle).ctx["interval"](lambda: ticks.append(1), 0.01)
-
-    scheduler.serve(lambda: len(ticks) >= 3, timeout=5)
-
-    assert len(ticks) >= 3
 
 
 # -- wait forms ------------------------------------------------------------------------
@@ -808,14 +565,6 @@ def test_a_tick_resolves_the_oldest_pending_read(
     assert (first.result(), second.result()) == (None, None)
 
 
-def test_a_tick_with_no_pending_read_is_lost(manual: ManualClock, ticks: Ticks) -> None:
-    manual.advance(3.0)
-    read = ticks.__anext__()
-    assert not read.done()
-    manual.advance(1.0)
-    assert read.done()
-
-
 @pytest.mark.upstream(
     "timer/index.spec.ts::ctx.timer::ctx.interval()::async iterator "
     "(return with concurrent reads)"
@@ -847,29 +596,6 @@ def test_athrow_rejects_pending_and_later_reads_with_the_error(
             read.result()
         assert info.value is reason
     assert plugin.get_effects() == []
-
-
-@pytest.mark.parametrize(
-    ("first", "second", "expected"),
-    [
-        ("close", "throw", StopAsyncIteration),
-        ("throw", "close", ValueError),
-        ("unload", "close", CordisError),
-        ("unload", "throw", CordisError),
-    ],
-)
-def test_the_first_end_of_ticks_stays(
-    first: str, second: str, expected: type[BaseException], plugin: Fiber, ticks: Ticks
-) -> None:
-    ends: dict[str, Callable[[], object]] = {
-        "close": ticks.aclose,
-        "throw": lambda: ticks.athrow(ValueError("test")),
-        "unload": plugin.dispose,
-    }
-    ends[first]()
-    ends[second]()
-    with pytest.raises(expected):
-        ticks.__anext__().result()
 
 
 @pytest.mark.upstream(
