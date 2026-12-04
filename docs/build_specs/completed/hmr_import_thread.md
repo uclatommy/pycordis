@@ -1,8 +1,8 @@
 # Build Spec: Hmr Import Off the Owner Thread
 
-**Status**: 🚧 Reopened — Increments 1, 2, and 3 are done on `feature/hmr-import`, in
+**Status**: ✅ Completed — Increments 1 to 4 are done on `feature/hmr-import`, in
 [PR #28](https://github.com/uclatommy/pycordis/pull/28). The review of PR #28 found two defects.
-Increment 3 fixed the first (Decision 2); Increment 4 fixes the second (Decision 5). Spec 2 of 2 (see [Dependencies](#dependencies)).
+Increment 3 fixed the first (Decision 2); Increment 4 fixed the second (Decision 5). Spec 2 of 2 (see [Dependencies](#dependencies)).
 The release level is a patch (Decision 4).
 
 **Reference**: [#26 Let `Hmr` import modules off the owner thread](https://github.com/uclatommy/pycordis/issues/26)
@@ -358,20 +358,20 @@ conformance/
 - ✅ A module that existed before the job, and that module code reloads, stays loaded after an
   abort and after a rollback: a `BYSTANDERS` entry. It fails against a recorder that keeps the
   spec of every lookup
-- ⬜ `reconcile` on an instance whose release has started or ended rejects with
+- ✅ `reconcile` on an instance whose release has started or ended rejects with
   `CordisError("Context has been disposed")`, and `sys.modules` does not change; a queued
   transaction rejects in the same way
-- ⬜ A dispose of `Hmr` during a worker job: a second `Hmr` cannot start until the job ends; the
+- ✅ A dispose of `Hmr` during a worker job: a second `Hmr` cannot start until the job ends; the
   running transaction then rolls back and rejects, the fibers keep the old code, and a new
   `Hmr` starts after the dispose `Deferred` completes. This replaces the assertions of
   `test_a_dispose_of_hmr_during_the_job_keeps_the_place_until_the_transaction_ends` (its queued
   transaction now rejects), and the test gets a name for the new rule
-- ⬜ With the default runner, a dispose ends at once while a transaction waits for a `changes`
+- ✅ With the default runner, a dispose ends at once while a transaction waits for a `changes`
   `Deferred` that never completes, or for a moved fiber that waits for a call that does not end,
   and a new `Hmr` becomes `ACTIVE`: one test in `test_hmr_reconcile.py`, parametrized over the
   two waits, which also checks `reconcile` on the kept reference
-- ⬜ Each test of the place rule carries `divergence("hmr-import-thread")` (Decision 3)
-- ⬜ `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .`, and
+- ✅ Each test of the place rule carries `divergence("hmr-import-thread")` (Decision 3)
+- ✅ `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .`, and
   `uv run zensical build --strict` (after `uv run python scripts/gen_ref_pages.py`) are clean,
   and the full suite has no unmarked slow tests
 
@@ -400,7 +400,7 @@ conformance/
 
 - **Required**: none. The thread rules of `EdgeCache`, `closure`, and `accepted_modules` are
   already documented.
-- **Spec 1 of 2**: [File Watch Service](completed/file_watch.md) adds `HmrConfig.watch` and does not
+- **Spec 1 of 2**: [File Watch Service](file_watch.md) adds `HmrConfig.watch` and does not
   change `_apply`. Either order works. This spec goes second because the issue that asks for it
   has a low priority.
 
@@ -569,7 +569,37 @@ full-suite slow-test check, the move of this spec to `completed/` with
 `scripts/gen_ref_pages.py` for the nav, and a reply to each point of the PR #28 review, posted
 only after the user approves the text
 
-**Status**: ⬜ Not started
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `hmr/_service.py`: `Hmr._active` holds the owning instance (`ClassVar["Hmr | None"]`); `cordis_init` takes the place with `self`, and `Hmr._check_place` is the one check: it raises `CordisError("Context has been disposed")` unless `Hmr._active` is the original object of `self` and the release has not started
+- `hmr/_service.py`: `_check_place` runs in `reconcile` (a released instance rejects at once, before it touches the queue), when a queued transaction starts, at the start of `_apply`, and in the second owner block after the `await`, where a failure rolls `sys.modules` back through the existing `except BaseException`
+- `hmr/_service.py`: `_Running.applying` is a `Deferred` that `_Running.changing_modules()` creates and resolves when `_apply` ends; `_apply` runs inside that block, so the `Deferred` completes when `sys.modules` is final
+- `hmr/_service.py`: `Hmr._release` sets the release flag and waits only for `_Running.applying`; with no running `_apply` it clears the place at once, so it no longer waits for `changes`, queued transactions, or moved fibers
+- `hmr/_service.py`: the `Hmr`, `reconcile`, `cordis_init`, and `_apply` docstrings state the place rule
+- `docs/user_guide.md`: "Import on another thread" states the place rule and the dispose rule
+- `docs/architecture.md`: the `hmr-import-thread` row has the place rule and the second test file
+- `conformance/ledger.toml`: a `note` on `Hmr.[Service.init]`, `Hmr.constructor`, and `Hmr.reconcile`
+
+**Tests**:
+
+- `test_hmr_thread.py`: `test_a_dispose_of_hmr_during_the_job_rolls_back_and_frees_the_place_after_it` replaces the old dispose test: the kept reference rejects, a second `Hmr` fails while the job runs, the transaction rolls back and rejects, the queued transaction rejects, the dispose ends after the rollback, and a new `Hmr` starts
+- `test_hmr_reconcile.py`: `test_a_released_hmr_rejects_reconcile_and_changes_no_module`, parametrized over a call after the dispose and queued transactions; it also asserts that a transaction that starts after the release does not call `changes`
+- `test_hmr_reconcile.py`: `test_an_hmr_that_failed_to_start_rejects_reconcile_and_changes_no_module`: a second instance that fails at start while the first is active rejects `reconcile` (the `Hmr._active` half of the check)
+- `test_hmr_reconcile.py`: `test_a_dispose_ends_at_once_while_a_transaction_waits_for_something_else`, parametrized over a `changes` `Deferred` and a moved fiber that waits; a new `Hmr` becomes `ACTIVE`, and the kept reference rejects
+- Each new test carries `divergence("hmr-import-thread")`; the six new cases fail against the code before the change, and a check without the `Hmr._active` half, or without the check at the start of a transaction, fails one of them
+- 1604 passed in the full suite, with no unmarked slow tests; `ruff check`, `ruff format --check`, and `zensical build --strict` are clean
+
+**Deviations**:
+
+- `_check_place` compares `get_original(self)`, because a call through `ctx["hmr"]` runs the method with a shadow of the instance as `self`
+- `_release` sets a `_releasing` flag besides `Hmr._active`, because the place stays taken after the release starts and the check needs both facts
+- `changing_modules()` wraps the whole `_apply` after the first check, so that the `Deferred` completes also for the third block; the third block does not change `sys.modules`
+
+**Manual validation**:
+
+- In `uv run python`, `reconcile` on a kept reference after the dispose rejects, and a default-runner dispose with a `changes` `Deferred` that never completes ends at once, and a new `Hmr` becomes `ACTIVE`
 
 
 ## Code Standards

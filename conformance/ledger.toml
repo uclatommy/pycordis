@@ -4567,6 +4567,7 @@ status = "adapted"
 target = "pycordis.hmr.Hmr.cordis_init"
 hash = "683da650ef3d8779677c0e9ff4edfbf0dacd7a753bf30d5eb48eeacc77354a24"
 divergence = "hmr-modules"
+note = "`hmr-import-thread` also applies: the disposer starts the release of the place, and the place stays taken until `sys.modules` is final, where upstream releases it at once."
 
 [items."hmr/src/index.ts:Hmr._analyze"]
 status = "adapted"
@@ -4628,12 +4629,14 @@ status = "adapted"
 target = "pycordis.hmr.Hmr"
 hash = "a0b6b8919c425a50c277c962e9a5dfb70cb798d5b9bc80d533f578eefdc0d38d"
 divergence = "hmr-modules"
+note = "`hmr-import-thread` also applies: the instance takes the place at start in `Hmr.cordis_init`, not in the constructor, and keeps it until `sys.modules` is final after a dispose."
 
 [items."hmr/src/index.ts:Hmr.reconcile"]
 status = "adapted"
 target = "pycordis.hmr.Hmr.reconcile"
 hash = "4edf3712ff040eb0d1a37acaeb34c3c1f5da662f6e4c49e91b4f6b5b518d86f0"
 divergence = "hmr-modules"
+note = "`hmr-import-thread` also applies: `reconcile` on an instance that is disposed or disposing rejects with `CordisError(\"Context has been disposed\")`."
 
 [items."hmr/src/index.ts:ImportAttempt"]
 status = "adapted"

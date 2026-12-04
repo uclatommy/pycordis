@@ -26,6 +26,7 @@ from hmr_fixtures import (
 
 from pycordis.context import Context
 from pycordis.deferred import Deferred
+from pycordis.errors import CordisError
 from pycordis.fiber import Fiber, FiberState
 from pycordis.hmr import Hmr, HmrConfig, ReloadResult
 from pycordis.scheduler import FramePumpScheduler
@@ -172,31 +173,42 @@ def test_a_module_that_the_owner_thread_imports_during_the_job_stays_loaded(
     assert (fiber.state, host.answer()) == (FiberState.ACTIVE, "v1")
 
 
-def test_a_dispose_of_hmr_during_the_job_keeps_the_place_until_the_transaction_ends(
+@pytest.mark.divergence("hmr-import-thread")
+def test_a_dispose_of_hmr_during_the_job_rolls_back_and_frees_the_place_after_it(
     host: Host,
 ) -> None:
     scheduler = host.ctx.scheduler
     config = HmrConfig(scope=(str(host.plugins.path),))
     fiber = host.load("ending")
+    module = sys.modules["ending"]
+    before = dict(sys.modules)
     path = host.change("ending", "v2", GATE)
     pending = host.start(path)
+    queued = host.hmr.reconcile(lambda: [path])
 
-    # a transaction that waits behind the running one holds the place too
-    gate = Deferred[list[str]]()
-    queued = host.hmr.reconcile(lambda: gate)
     disposal = host.fiber.dispose()
+    kept = host.hmr.reconcile(lambda: [path])
     second = Context(scheduler).use(Hmr, config)
 
+    # the job still imports: the place stays taken, and the kept reference rejects
     assert disposal.done() is False
-    assert second.state == FiberState.FAILED
-    assert str(second.error) == "another HMR instance is active in this process"
-    # the first transaction has ended, and the queued one still runs
-    assert host.finish(pending).settled == [fiber]
-    assert (queued.done(), disposal.done()) == (False, False)
-    assert Context(scheduler).use(Hmr, config).state == FiberState.FAILED
-    gate.resolve([])
-    settle(scheduler, queued)
+    assert (second.state, str(second.error)) == (
+        FiberState.FAILED,
+        "another HMR instance is active in this process",
+    )
+    with pytest.raises(CordisError, match="Context has been disposed"):
+        kept.result()
+
+    STATS["release"].set()
+    with pytest.raises(CordisError, match="Context has been disposed"):
+        settle(scheduler, pending)
     settle(scheduler, disposal)
+    # the dispose waited for the rollback only; the queued transaction starts later
+    assert sys.modules == before
+    assert sys.modules["ending"] is module
+    assert (fiber.state, host.answer()) == (FiberState.ACTIVE, "v1")
+    with pytest.raises(CordisError, match="Context has been disposed"):
+        settle(scheduler, queued)
     third = Context(scheduler).use(Hmr, config)
     try:
         assert third.state == FiberState.ACTIVE

@@ -730,8 +730,16 @@ class ThreadedHmr(Hmr):
 A host that passes the keyword from the `__init__` of a subclass uses the subclass in `ctx.use`.
 The host calls `pump` once for each frame, and the transaction continues on the owner thread in
 the first `pump` call after the job ended. While the job runs, a call of `reconcile` from another
-step waits for the running transaction. A dispose of `Hmr` also waits for it, so another `Hmr`
-cannot start, and change `sys.modules`, while a job imports.
+step waits for the running transaction.
+
+The place of `Hmr` in the process belongs to one instance, because only that instance changes
+`sys.modules`. A dispose of `Hmr` starts its release: from then on `reconcile` rejects with
+`CordisError("Context has been disposed")`, also on a reference that the host kept, and a queued
+transaction rejects when it starts. A transaction whose job runs at that time does not commit. It
+puts the old modules back, its fibers keep the old code, and it rejects with the same error. The
+dispose waits only for this rollback, and not for `changes`, for queued transactions, or for the
+moved fibers. So another `Hmr` cannot start, and change `sys.modules`, while a job imports, and a
+dispose with the default runner ends at once.
 
 These risks apply to a runner that uses another thread:
 

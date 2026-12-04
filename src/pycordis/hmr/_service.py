@@ -39,7 +39,7 @@ from pycordis.logger import Logger
 from pycordis.registry import Component, RegistryService
 from pycordis.scheduler import owner_thread, spawn, start
 from pycordis.service import Service
-from pycordis.traceable import Exposure
+from pycordis.traceable import Exposure, get_original
 
 type Changes = Callable[
     [], Iterable[str | os.PathLike[str]] | Deferred[Iterable[str | os.PathLike[str]]]
@@ -231,6 +231,8 @@ class _Running:
     """Whether the transaction runs synchronous code now."""
     moved: set[Fiber] = field(default_factory=set)
     """The fibers that stage 2 replaced."""
+    applying: Deferred[None] | None = None
+    """Completes when `sys.modules` is final; `None` while no `_apply` runs."""
 
     @contextlib.contextmanager
     def synchronous(self) -> Iterator[None]:
@@ -240,6 +242,16 @@ class _Running:
             yield
         finally:
             self.inside = False
+
+    @contextlib.contextmanager
+    def changing_modules(self) -> Iterator[None]:
+        """Mark the code in the block as the part that can change `sys.modules`."""
+        applying = self.applying = Deferred[None]()
+        try:
+            yield
+        finally:
+            self.applying = None
+            applying.resolve(None)
 
 
 class _Watch:
@@ -357,8 +369,12 @@ class Hmr(Service):
 
     Only one `Hmr` is active in a process, because `sys.modules` belongs to the
     process. A second one fails at start with `CordisError`, and can start after the
-    first is disposed. A dispose waits for the running transaction, so that a second
-    `Hmr` never changes `sys.modules` while an import of the first one runs.
+    first is disposed. A dispose gives up the place of the service as soon as
+    `sys.modules` is final: it waits only while an import job runs on another
+    thread, and a transaction whose job runs then rolls back and rejects. A disposed
+    service does not reload: `reconcile` rejects, also on a reference that the host
+    kept. So a second `Hmr` never changes `sys.modules` while an import of the first
+    one runs, and the first never changes it after the second starts.
 
     The import stage of a transaction runs on the owner thread, and blocks it, unless
     `run_imports` runs it elsewhere (see `ImportRunner`).
@@ -418,7 +434,7 @@ class Hmr(Service):
     """
 
     provide = "hmr"
-    _active: ClassVar[bool] = False
+    _active: ClassVar["Hmr | None"] = None
 
     def __init__(
         self,
@@ -438,6 +454,7 @@ class Hmr(Service):
         self._edges = EdgeCache(graph or source_graph(self._scope))
         self._tail: Deferred[None] | None = None
         self._running: _Running | None = None
+        self._releasing = False
         if self.config.watch.enabled and self.config.watch.files:
             ctx.inject(["fs", "timer"], self._start_watch)
 
@@ -448,34 +465,48 @@ class Hmr(Service):
     def cordis_init(self) -> Disposer:
         """Find the host modules, and take the one active place of the process.
 
-        The disposer gives up the place after the last transaction ends.
+        The disposer starts the release of the place: from then on `reconcile`
+        rejects. The place stays taken until `sys.modules` is final.
         """
-        if Hmr._active:
+        if Hmr._active is not None:
             raise CordisError("another HMR instance is active in this process")
         edges = self._edges.snapshot()
         main = loaded_module("__main__")
         if main is not None and module_file(main) is not None:
             self.host_modules |= closure(["__main__"], edges)
-        Hmr._active = True
+        Hmr._active = self
         return self._release
 
     def _release(self) -> Deferred[None] | None:
-        """Give up the one active place of the process when no transaction runs.
+        """Start the release of the one active place of the process.
 
-        While a transaction runs, its import can change `sys.modules`, so the place
-        stays taken until the last transaction has ended. The result is the `Deferred`
-        that the dispose waits for.
+        While an import job runs, `sys.modules` can change, so the place stays taken
+        until the running `_apply` has rolled back or has finished. The result is the
+        `Deferred` that the dispose waits for. A transaction that waits for anything
+        else, such as `changes`, a queued transaction, or a moved fiber, does not
+        keep the place.
         """
-        tail = self._tail
-        if tail is None or tail.done():
-            Hmr._active = False
+        self._releasing = True
+        running = self._running
+        applying = None if running is None else running.applying
+        if applying is None:
+            Hmr._active = None
             return None
 
         async def wait() -> None:
-            await tail
-            Hmr._active = False
+            await applying
+            Hmr._active = None
 
         return spawn(self.ctx.scheduler, wait(), fiber=self.ctx._fiber)
+
+    def _check_place(self) -> None:
+        """Raise `CordisError` unless this instance holds the place and keeps it.
+
+        A call through a view of the service runs with a shadow of the instance as
+        `self`, so the check compares the original object.
+        """
+        if Hmr._active is not get_original(self) or self._releasing:
+            raise CordisError("Context has been disposed")
 
     def _start_watch(self, ctx: Context) -> None:
         """Watch the scope directories for as long as this service runs.
@@ -502,6 +533,11 @@ class Hmr(Service):
         changes apply.
 
         Transactions run one at a time: a call waits for the running transaction.
+        After the dispose of the service has started, a call rejects at once, and a
+        queued transaction rejects when it starts, with no change to `sys.modules`. A
+        transaction whose import job runs when the dispose starts does not commit: it
+        rolls back like any other error that ends the transaction, its fibers keep the
+        old code, and it rejects.
         A call from inside the running transaction rejects at once: a call that runs
         while the transaction runs synchronous code (`changes`, an import, or the start
         of a moved fiber), and a call from a fiber that the transaction moved, or from
@@ -556,7 +592,9 @@ class Hmr(Service):
             settle. An error from an import, from `RegistryService.replace`, or from a
             moved fiber goes to the log and does not reject it. It rejects with
             `CordisError("cannot start a transaction inside another transaction")` for
-            a nested call, and with `TypeError` for a path that is not absolute.
+            a nested call, with `CordisError("Context has been disposed")` when the
+            service is disposed or disposing, and with `TypeError` for a path that is
+            not absolute.
 
         Examples:
             ```python
@@ -566,12 +604,16 @@ class Hmr(Service):
             [True]
             ```
         """
-        if self._is_nested(self.ctx._fiber):
-            nested = Deferred[ReloadResult]()
-            nested.reject(
-                CordisError("cannot start a transaction inside another transaction")
-            )
-            return nested
+        try:
+            self._check_place()
+            if self._is_nested(self.ctx._fiber):
+                raise CordisError(
+                    "cannot start a transaction inside another transaction"
+                )
+        except CordisError as error:
+            rejected = Deferred[ReloadResult]()
+            rejected.reject(error)
+            return rejected
         previous = self._tail
         done = Deferred[None]()
         self._tail = done
@@ -603,6 +645,7 @@ class Hmr(Service):
         try:
             if previous is not None:
                 await previous
+            self._check_place()
             running = self._running = _Running()
             with running.synchronous():
                 produced = changes()
@@ -639,77 +682,90 @@ class Hmr(Service):
         registry, context, and logger call is in an owner block. An error that ends the
         transaction after the first block, also a rejected runner `Deferred`, rolls
         `sys.modules` back. The runner contract says that the job has ended by then.
+
+        The method keeps the place of the process until `sys.modules` is final: a
+        dispose of the service waits for the end of the method, and no later than that.
+        An instance whose release has started rejects at the start of the method, and
+        after the `await`, where it rolls back instead of committing.
         """
-        backup, recorder, accepted = Backup(), ImportRecorder(), set[str]()
-        # an error that ends the transaction puts every module back, so that the
-        # transaction commits or leaves `sys.modules` as it was
-        try:
+        self._check_place()
+        with running.changing_modules():
+            backup, recorder, accepted = Backup(), ImportRecorder(), set[str]()
+            # an error that ends the transaction puts every module back, so that the
+            # transaction commits or leaves `sys.modules` as it was
+            try:
+                with running.synchronous():
+                    old = self._edges.snapshot()
+                    changed = self._classify(match_roots(roots, old), result)
+                    if not changed:
+                        return []
+                    accepted = accepted_modules(changed, old, self.host_modules)
+                    stale = self._stale_components(accepted, old)
+                    owned = set().union(*(item.modules for item in stale))
+                    for name in sorted(changed - owned):
+                        self._logger.debug("evict %s (no dependent component)", name)
+                    backup.evict(accepted)
+                    importlib.invalidate_caches()
+                    retained = set(sys.modules)
+                    pending = self._run_imports(
+                        functools.partial(_import_stale, stale, accepted, recorder)
+                    )
+                if pending is not None:
+                    await pending
+                with running.synchronous():
+                    # a release that started during the job ends the transaction here,
+                    # and the rollback below puts the modules back
+                    self._check_place()
+                    for item in stale:
+                        self._check(item)
+
+                    # the new graph is read once, before any module comes back
+                    new = self._edges.peek(backup.unloaded())
+                    units = partition(
+                        stale,
+                        [
+                            item.modules
+                            | closure(item.roots(), new, retained.__contains__)
+                            for item in stale
+                        ],
+                        accepted,
+                    )
+                    aborted = [
+                        u for u in units if any(i.error is not None for i in u.items)
+                    ]
+                    skipped = [
+                        u
+                        for u in units
+                        if u not in aborted and any(i.skip is not None for i in u.items)
+                    ]
+                    committed = [
+                        u for u in units if u not in aborted and u not in skipped
+                    ]
+                    kept = [*aborted, *skipped]
+
+                    self._adopt_unowned(units, committed, kept, accepted, old)
+                    restored = set().union(*(unit.modules for unit in kept))
+                    # a module that stage 1 loaded for the first time stays loaded,
+                    # unless it ran against the new version of a module that comes back
+                    for name in (name for item in stale for name in item.loaded):
+                        if closure([name], new, retained.__contains__) & restored:
+                            backup.evict([name])
+                    backup.restore(restored)
+            except BaseException:
+                backup.rollback([n for n in recorder.loaded() if n not in accepted])
+                raise
+
             with running.synchronous():
-                old = self._edges.snapshot()
-                changed = self._classify(match_roots(roots, old), result)
-                if not changed:
-                    return []
-                accepted = accepted_modules(changed, old, self.host_modules)
-                stale = self._stale_components(accepted, old)
-                owned = set().union(*(item.modules for item in stale))
-                for name in sorted(changed - owned):
-                    self._logger.debug("evict %s (no dependent component)", name)
-                backup.evict(accepted)
-                importlib.invalidate_caches()
-                retained = set(sys.modules)
-                pending = self._run_imports(
-                    functools.partial(_import_stale, stale, accepted, recorder)
-                )
-            if pending is not None:
-                await pending
-            with running.synchronous():
-                for item in stale:
-                    self._check(item)
+                for unit in aborted:
+                    failure = next(i.error for i in unit.items if i.error is not None)
+                    result.aborted.append(Abort(sorted(unit.modules), failure))
+                for unit in skipped:
+                    reason = next(i.skip for i in unit.items if i.skip is not None)
+                    result.skipped.append(Skip(sorted(unit.modules), reason))
 
-                # the new graph is read once, before any module comes back
-                new = self._edges.peek(backup.unloaded())
-                units = partition(
-                    stale,
-                    [
-                        item.modules | closure(item.roots(), new, retained.__contains__)
-                        for item in stale
-                    ],
-                    accepted,
-                )
-                aborted = [
-                    u for u in units if any(i.error is not None for i in u.items)
-                ]
-                skipped = [
-                    u
-                    for u in units
-                    if u not in aborted and any(i.skip is not None for i in u.items)
-                ]
-                committed = [u for u in units if u not in aborted and u not in skipped]
-                kept = [*aborted, *skipped]
-
-                self._adopt_unowned(units, committed, kept, accepted, old)
-                restored = set().union(*(unit.modules for unit in kept))
-                # a module that stage 1 loaded for the first time stays loaded, unless
-                # it ran against the new version of a module that comes back
-                for name in (name for item in stale for name in item.loaded):
-                    if closure([name], new, retained.__contains__) & restored:
-                        backup.evict([name])
-                backup.restore(restored)
-        except BaseException:
-            backup.rollback([n for n in recorder.loaded() if n not in accepted])
-            raise
-
-        with running.synchronous():
-            for unit in aborted:
-                failure = next(i.error for i in unit.items if i.error is not None)
-                result.aborted.append(Abort(sorted(unit.modules), failure))
-            for unit in skipped:
-                reason = next(i.skip for i in unit.items if i.skip is not None)
-                result.skipped.append(Skip(sorted(unit.modules), reason))
-
-            applied = {item for unit in committed for item in unit.items}
-            fibers = self._replace([item for item in stale if item in applied])
-            self._edges.snapshot()
+                applied = {item for unit in committed for item in unit.items}
+                fibers = self._replace([item for item in stale if item in applied])
+                self._edges.snapshot()
         return fibers
 
     def _classify(self, matched: set[str], result: ReloadResult) -> set[str]:

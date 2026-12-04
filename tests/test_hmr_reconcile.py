@@ -1075,6 +1075,111 @@ def test_one_hmr_is_active_in_a_process(env: Env) -> None:
         third.dispose()
 
 
+@pytest.mark.divergence("hmr-import-thread")
+@pytest.mark.parametrize("queued", [False, True], ids=["after-dispose", "queued"])
+def test_a_released_hmr_rejects_reconcile_and_changes_no_module(
+    env: Env, queued: bool
+) -> None:
+    fiber = env.load("released", component("released", "v1"))
+    before = dict(sys.modules)
+    path = env.write("released", component("released", "v2"))
+    gate = Deferred[list[str]]()
+    asked: list[str] = []
+
+    def changes(name: str, paths: Any) -> Callable[[], Any]:
+        return lambda: (asked.append(name), paths)[1]
+
+    # a transaction that waits for `changes` has not evicted a module yet
+    waiting = [env.hmr.reconcile(changes("first", gate))]
+    waiting.append(env.hmr.reconcile(changes("second", [path])))
+
+    env.fiber.dispose()
+    if queued:
+        gate.resolve([str(path)])
+    else:
+        waiting = [env.hmr.reconcile(changes("third", [path]))]
+
+    assert all(pending.done() for pending in waiting)
+    for pending in waiting:
+        with pytest.raises(CordisError, match="Context has been disposed"):
+            pending.result()
+    # a queued transaction that starts after the release does not even ask for paths
+    assert asked == ["first"]
+    assert sys.modules == before
+    assert (fiber.state, env.answer("released")) == (FiberState.ACTIVE, "v1")
+
+
+@pytest.mark.divergence("hmr-import-thread")
+def test_an_hmr_that_failed_to_start_rejects_reconcile_and_changes_no_module(
+    env: Env,
+) -> None:
+    instances: list[Hmr] = []
+
+    class Capturing(Hmr):
+        def __init__(self, ctx: Context, config: HmrConfig | None = None) -> None:
+            super().__init__(ctx, config)
+            instances.append(self)
+
+    fiber = env.load("holder", component("holder", "v1"))
+    before = dict(sys.modules)
+    path = env.write("holder", component("holder", "v2"))
+
+    second = Context(env.ctx.scheduler).use(Capturing)
+    rejected = instances[0].reconcile(lambda: [path])
+
+    # the first instance holds the place, so the failed one changes nothing
+    assert second.state == FiberState.FAILED
+    with pytest.raises(CordisError, match="Context has been disposed"):
+        rejected.result()
+    assert sys.modules == before
+    assert (fiber.state, env.answer("holder")) == (FiberState.ACTIVE, "v1")
+
+
+HOLDER = """
+from hmr_fixtures import STATS
+
+async def apply(ctx, config=None):
+    ctx.on("reconcile/holder", lambda: "v1")
+    await STATS['hold']
+"""
+
+
+@pytest.mark.divergence("hmr-import-thread")
+@pytest.mark.parametrize("wait", ["changes", "moved-fiber"])
+def test_a_dispose_ends_at_once_while_a_transaction_waits_for_something_else(
+    env: Env, stats: dict[str, Any], wait: str
+) -> None:
+    scheduler = env.ctx.scheduler
+    config = HmrConfig(scope=(str(env.plugins.path),))
+    stats["hold"] = Deferred.resolved(None)
+    fiber = env.load("holder", HOLDER)
+    # the transaction waits for this `Deferred`: as `changes`, or as the moved fiber
+    release = Deferred[Any]()
+    if wait == "changes":
+        pending = env.hmr.reconcile(lambda: release)
+    else:
+        stats["hold"] = release
+        pending = env.hmr.reconcile(lambda: [env.write("holder", HOLDER + "# v2")])
+
+    disposal = env.fiber.dispose()
+    third = Context(scheduler).use(Hmr, config)
+    try:
+        # the transaction waits on, and the place is free
+        assert (disposal.done(), pending.done()) == (True, False)
+        assert third.state == FiberState.ACTIVE
+        with pytest.raises(CordisError, match="Context has been disposed"):
+            env.hmr.reconcile(lambda: []).result()
+    finally:
+        settle(scheduler, third.dispose())
+        release.resolve([])
+
+    if wait == "changes":
+        with pytest.raises(CordisError, match="Context has been disposed"):
+            settle(scheduler, pending)
+    else:
+        assert settle(scheduler, pending).settled == [fiber]
+
+
 @pytest.mark.upstream(
     "hmr/reconcile.spec.ts::Hmr.reconcile::runs the callback inside the transaction"
 )
