@@ -19,8 +19,8 @@ from typing import Any
 
 import pytest
 from fs_fakes import FakeFs
-from hmr_fixtures import PluginDir
-from test_fs_node_watch import WAIT_SECONDS
+from hmr_fixtures import STATS, PluginDir
+from test_fs_node_watch import SCHEDULE_SECONDS, WAIT_SECONDS
 
 from pycordis import Context, Fiber, ImmediateScheduler
 from pycordis.deferred import Deferred
@@ -84,6 +84,22 @@ def component_source(marker: str, key: str = "value") -> str:
         f"MARK = {marker!r}\n\n"
         "def apply(ctx, config=None):\n"
         f'    ctx.on("hmr-watch/{key}", lambda: MARK)\n'
+    )
+
+
+def counted_source(marker: str, name: str) -> str:
+    """Return the source of a component that records each start in `STATS`.
+
+    The component reports `marker` on the event `name`, and appends `name` to the
+    list `STATS["starts"]` each time its function runs, so a test can tell which
+    components a transaction restarted.
+    """
+    return (
+        "from hmr_fixtures import STATS\n\n"
+        f"MARK = {marker!r}\n\n"
+        "def apply(ctx, config=None):\n"
+        f'    STATS.setdefault("starts", []).append({name!r})\n'
+        f'    ctx.on("hmr-watch/{name}", lambda: MARK)\n'
     )
 
 
@@ -292,6 +308,14 @@ def pump(watched: Watched, until: Callable[[], bool], seconds: float) -> None:
             pytest.fail(f"the watch gave no report within {seconds} seconds")
 
 
+def run_window(watched: Watched, seconds: float) -> None:
+    """Serve the scheduler and advance the debounce clock of `watched` for `seconds`."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        serve(watched.root, 0.05)
+        watched.clock.advance(DEBOUNCE)
+
+
 @pytest.mark.upstream("hmr/watch.spec.ts::Hmr with fs::watches `files` in `base`")
 @pytest.mark.upstream(
     "hmr/watch.spec.ts::Hmr with fs::base::defaults to the working directory "
@@ -388,15 +412,14 @@ def test_the_changes_of_one_debounce_window_reload_in_one_transaction(
     "hmr/watch.spec.ts::Hmr with fs::retries the changes of a failed batch with the "
     "next one"
 )
-@pytest.mark.parametrize("reported", ["files", "directory"])
 def test_a_failed_batch_retries_its_paths_with_the_next_one(
-    plugins: PluginDir, reported: str
+    plugins: PluginDir,
 ) -> None:
     """The paths that concern a module of an aborted unit go into the next batch,
     because that module keeps the code that the aborted transaction did not apply.
 
-    A path concerns a module when it is the file of the module or a directory above
-    it, so a report of the directory comes back as that directory.
+    A path concerns a module when it is the file of the module, so the files of the
+    unit come back in the next batch.
     """
     dep = plugins.write("retry_dep.py", dep_source("v1"))
     module = plugins.write("retry_mod.py", dependent_source())
@@ -404,7 +427,7 @@ def test_a_failed_batch_retries_its_paths_with_the_next_one(
     root = watched.root
     root.use(importlib.import_module("retry_mod").apply)
     assert root.bail("hmr-watch/retry") == "v1"
-    first = [str(dep), str(module)] if reported == "files" else [str(plugins.path)]
+    first = [str(dep), str(module)]
 
     # One window: the dependency changes, and the component no longer comes from a
     # function, so the unit aborts and its modules come back.
@@ -612,6 +635,49 @@ def test_a_file_change_on_disk_reloads_the_component(plugins: PluginDir) -> None
     # The `fs` provider stops its worker thread on its own thread, so the end of the
     # root context finishes in later steps. Those steps also release the `Hmr` of the
     # process, which every later test of the session needs.
+    serve(root, 0.2)
+
+
+@pytest.mark.slow
+def test_a_file_change_on_disk_reloads_only_the_component_of_that_file(
+    plugins: PluginDir,
+) -> None:
+    """The provider reports the changed file, so one edit starts one transaction that
+    reloads the component of that file and leaves the other component of the scope
+    running.
+
+    A report of the scope directory would select the modules of both components. The
+    reload of a module also writes under `__pycache__`, which the default filter keeps
+    out, so that write starts no second transaction.
+    """
+
+    def provide_fs(context: Context) -> None:
+        """Give the context the `fs` service and a provider for its scope directory."""
+        context.use(FsService)
+        context.use(WatchdogProvider, WatchdogConfig(mount=str(plugins.path)))
+
+    edited = plugins.write("pair_edited.py", counted_source("v1", "pair_edited"))
+    plugins.write("pair_other.py", counted_source("v1", "pair_other"))
+    watched = start_watch(plugins, fs=None, prepare=provide_fs)
+    root = watched.root
+    root.use(importlib.import_module("pair_edited").apply)
+    root.use(importlib.import_module("pair_other").apply)
+    assert STATS["starts"] == ["pair_edited", "pair_other"]
+
+    # The observer can report the writes that came just before its schedule. The
+    # test lets those reports and their reloads end, and starts from there.
+    run_window(watched, SCHEDULE_SECONDS)
+    watched.batches.clear()
+    started = len(STATS["starts"])
+    plugins.write("pair_edited.py", counted_source("v2", "pair_edited"))
+    pump(watched, lambda: root.bail("hmr-watch/pair_edited") == "v2", WAIT_SECONDS)
+    # A late second report of the same write would start a second transaction.
+    run_window(watched, SCHEDULE_SECONDS)
+
+    assert watched.batches == [[str(edited)]]
+    assert STATS["starts"][started:] == ["pair_edited"]
+    assert root.bail("hmr-watch/pair_other") == "v1"
+    root.fiber.dispose()
     serve(root, 0.2)
 
 

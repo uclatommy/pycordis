@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from pycordis.context import Context
 from pycordis.deferred import Deferred
-from pycordis.fs import WatchFilter, WatchOptions, WatchSink
+from pycordis.fs import WatchFilter, WatchOptions, WatchSink, compile_filter
 from pycordis.service import Service
 
 
@@ -128,15 +128,31 @@ class FakeFs(Service):
         return watch
 
     def change(self, path: str | os.PathLike[str]) -> None:
-        """Report a change at `path` to every watch that covers it.
+        """Report a change of the file at `path` to every watch that holds it.
 
-        A watch covers the path when its own path is the path or an ancestor of
-        it, by whole path segments, as the path rules of `FsService` do.
+        A watch holds the file when the watch path is the file, or when the file
+        lies below the watch path, by whole path segments, and the filter of the
+        watch keeps it. This is the rule that `FsProvider.watch` states: a report
+        names a changed file, never a directory, and the filter applies to the
+        files below a watched directory and never to the watch path. A directory
+        that a test passes is a file to this method, so a test reports files.
         """
         text = os.path.normpath(os.fspath(path))
         for watch in self.watches:
-            root = os.path.normpath(watch.path)
-            if text != root and not text.startswith(root + os.sep):
+            if not self._holds(watch, text):
                 continue
             for listener in list(watch.listeners["change"]):
                 listener(text)
+
+    @staticmethod
+    def _holds(watch: FakeFsWatch, path: str) -> bool:
+        """Tell whether `watch` holds the file at the normalized `path`."""
+        root = os.path.normpath(watch.path)
+        if path == root:
+            return True
+        if not path.startswith(root + os.sep):
+            return False
+        if watch.options.filter is None:
+            return True
+        entry = os.path.relpath(path, root).replace(os.sep, "/")
+        return compile_filter(watch.options.filter)(entry, False)

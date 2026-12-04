@@ -1,6 +1,6 @@
 # Build Spec: File Watch Service
 
-**Status**: ⏳ In progress — increments 1–11 are done; increments 11–13 remediate the review of
+**Status**: ⏳ In progress — increments 1–12 are done; increments 11–13 remediate the review of
 pull request #27 (five must-fix defects, seven should-fix items); spec 1 of 2 (see
 [Dependencies](#dependencies)). The release level is a patch increment (Decision 9).
 
@@ -1511,7 +1511,73 @@ directory event, and for a move); the `WatchdogProvider` and `_Dispatch` docstri
 to say that it names the changed file; the `fs-watchdog` row (its list of tests too); the ledger
 entries that name it
 
-**Status**: ⏳ Planned
+**Status**: ✅ Completed (checked on macOS with the native observer and with the polling observer
+that stands in for the per-directory strategy; the Linux and Windows jobs of the feature branch run
+the rest)
+
+**Changed**:
+
+- `src/pycordis/fs/watchdog.py` — a `change` names the changed file: `_Dispatch._report` replaces `_reached`, `_inside`,
+  `_kept`, `_moved`, and `_changed`, and hands `_Notifier` the path to report; a directory event reports nothing and
+  only feeds the directory follow; each side of a move that the watch holds reports
+- `src/pycordis/fs/watchdog.py` — `_Connection.schedules` is a `dict` from a scheduled directory to its entry (the path
+  below the watched directory through which the pass reached it); `_Connection.entry_of` and `report_path` turn an
+  observer path into the path of the report in the form of the watch path, and the filter tests the same entry
+- `src/pycordis/fs/watchdog.py` — `_watched_directories` gives `(directory, entry)` and visits names in sorted order, so
+  a link to a directory outside the tree reports through the link; `_Strategy.plan` gives `(directory, entry, recursive)`;
+  `_relative` is gone and `_keeps` takes an entry
+- `src/pycordis/fs/watchdog.py` — `_ReportWindow` keys a window by connection and path, `release` drops every pending
+  path of a connection, and `_Command.directory` is `path`, which also holds the path of a report
+- `src/pycordis/fs/_service.py`, `src/pycordis/fs/_watcher.py`, `src/pycordis/fs/watchdog.py` — the `FsProvider.watch`,
+  `WatchSink.change`, `WatchdogProvider`, and `_Dispatch` docstrings state the rule for `change`, for a directory
+  event, and for a move
+- `tests/fs_fakes.py` — `FakeFs.change` reports to a watch only when the watch holds the path and `compile_filter` of
+  its filter keeps it
+- `docs/user_guide.md`, `docs/architecture.md` — the "Watch files" section and the `fs-watchdog` row state the report
+  rules and list the new tests
+- `conformance/ledger.toml` — `reports the changed file of a watched directory`, `selects the files by glob patterns
+  relative to the watched directory`, and `applies filter to each watch on its own` are `ported` with no divergence ID;
+  the notes of `watchPath`, `NodeFs.watch`, `treats a symbolic link to a directory as a directory`, `does not apply
+  filter to the watched directory`, and `keeps watching a file replaced through renames` state the new rule
+
+**Tests**:
+
+- `uv run pytest`: 1997 passed (was 1977); `ruff check .` and `ruff format --check .` are clean; no unmarked slow tests
+- `tests/test_fs_watchdog_events.py`: 45 cases in 0.9 s; new cases cover a directory event, a directory made after the schedule, a created or filtered file,
+  the `.pyc` write, each side of a move, a move of a directory, a watched file with a move, the window of one path, and
+  a link target outside and inside the tree
+- `tests/test_fs_node_watch.py`: the assertions of `{os.fspath(watched)}` are file paths; the directory tests assert that
+  a new, moved, or deleted directory reports nothing; `test_a_symlink_inside_the_tree_schedules_its_target_once` also
+  checks a write in a link target outside the tree
+- `tests/test_hmr_watch.py`: `test_a_file_change_on_disk_reloads_only_the_component_of_that_file` (slow) uses
+  `WatchdogProvider` and two components in one scope; it asserts one batch of one file and no restart of the other
+  component; three runs pass
+- Against the code before the change, 17 cases of `tests/test_fs_watchdog_events.py` (before the test review) and the new `Hmr` test fail; with the rule removed one at a time (window by connection, destination side of a move, directory
+  `modified` event), the matching case fails
+
+**Deviations**:
+
+- The ledger status of the changed-file item was `adapted`, not `diverged`; it is `ported` now, with the other two items
+  whose tests now give the upstream result
+- `test_a_symlink_inside_the_tree_schedules_its_target_once` has no `skipif`, because the test has none and the polling
+  observer runs on every platform; the link target that reports through the link stands outside the tree, because a
+  target inside the tree is reached as itself. A second test, `test_a_link_to_a_directory_inside_the_tree_gives_one_report_of_the_file`,
+  checks the inside target on both observers, with a link name that sorts after its target
+- The pass over a tree visits names in sorted order, so a directory that two paths reach has the path that comes
+  first; the plan did not say this, and without it the report path of a directory with two paths follows the order of
+  the file system. A link to a directory outside the tree reported nothing before; it reports through the link now, on the
+  per-directory strategy. An observer that watches a whole tree (macOS) still reports nothing for it, which the ledger
+  note of the upstream item states
+- `test_a_failed_batch_retries_its_paths_with_the_next_one` loses its `directory` case, because a watch no longer
+  reports a directory; `retry_paths` and `reconcile` still accept a directory, which is outside this increment
+- `test_a_deleted_directory_comes_off_the_observer` asserts that any report names the removed file, and does not wait for
+  one: whether an observer reports the files that a removed directory held depends on the observer
+- The test review removed three duplicate rows of the event table, and added a synthetic test of a directory made
+  after the schedule; the branch of `_DirectoryStrategy.follow` that meets a parent which left the watch has no test
+
+**Manual validation**:
+
+- The maintainer confirmed the session of the increment: a write reports the file path, and a new directory reports nothing
 
 ### Increment 13: Hmr scope, records, and close-out
 

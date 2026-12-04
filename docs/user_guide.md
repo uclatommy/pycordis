@@ -500,11 +500,18 @@ watch.on("change", lambda path: print("changed:", path))
 watch.dispose()  # end the watch; the provider thread ends when the last watch ends
 ```
 
-The provider reports for a watch the path that watch holds, and no other path. A change of
-an entry below a watched directory is a change of that directory, so the report names the
-directory. A watch of a file reports that file, and a rename that replaces the file
-reports the same file. The provider follows symbolic links, which is what the platform
-watches.
+The provider reports the path of the file that changed. A watch of a directory reports the
+path of the changed file below it, written with the watch path as its prefix. A watch of a
+file reports that file, and a rename that replaces the file reports the same file. A
+change of a directory is not a change of a file, so a new, moved, or deleted directory
+reports nothing; the files below a new directory report on their first write. A rename
+gives one report for each side that the watch holds: the file that went away and the file
+that took its place. A watch path that goes through a symbolic link reports paths through
+the same link. On an observer that needs one operating-system watch for each directory
+(inotify, kqueue, polling), a symbolic link to a directory is followed, and a change of a
+file inside its target reports the path through the link. An observer that watches a whole
+tree (macOS and Windows) reports what the operating system reports for that tree, and the
+operating system does not report a change inside a link target that stands outside it.
 
 `filter` decides which events of a directory watch reach the watch, and the provider
 applies it to every watch of its own connection: two watches of one directory with
@@ -519,7 +526,8 @@ worker also does the schedule work, so a program that watches many directories d
 read directories on the owner thread. A watch call returns before the worker schedules the
 path. `ready` dispatches once per watch, after the schedule of the watch returns, so a
 listener for `ready` knows that the platform watch covers the path; `change` dispatches with
-the path the watch holds, and never with a path that the watch does not hold.
+the path of a changed file that the watch holds, and never with a path that the watch does
+not hold.
 
 ### The thread rule
 

@@ -5,8 +5,9 @@ operating system's observer, the test changes the file system, and the test
 waits for the report. The observer needs time to report, so the whole file is
 marked `slow`.
 
-The delivery tests check the path a watch reports, which is the path the watch
-holds, and `filter`, which decides which events reach the watch.
+The delivery tests check the path a watch reports, which is the path of the changed
+file in the form of the watch path, and `filter`, which decides which events reach
+the watch.
 """
 
 import contextlib
@@ -427,16 +428,17 @@ def test_the_provider_holds_no_thread_after_its_last_watch_ends(
     "fs-node/watch.spec.ts::Fs::watch::reports the changed file of a watched directory"  # noqa: E501
 )
 @pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
-def test_a_change_of_a_directory_entry_reports_the_directory(harness: _Harness) -> None:
-    """A watch of a directory has its own path as its subject, not the entry."""
-    watched = harness.dir
+def test_a_change_of_a_directory_entry_reports_the_changed_file(
+    harness: _Harness,
+) -> None:
+    """A watch of a directory reports the file that changed, not the directory."""
     entry = harness.make("dir/a.txt")
-    _, changes = harness.watch(watched)
+    _, changes = harness.watch(harness.dir)
 
     harness.touch(entry)
     harness.wait_for_change(changes)
 
-    assert harness.paths(changes) == {os.fspath(watched)}
+    assert harness.paths(changes) == {entry}
 
 
 def test_a_watched_file_reports_its_own_path(harness: _Harness) -> None:
@@ -449,24 +451,24 @@ def test_a_watched_file_reports_its_own_path(harness: _Harness) -> None:
     assert harness.paths(changes) == {file_path}
 
 
-@pytest.mark.upstream(
-    "fs-node/watch.spec.ts::Fs::watch::treats a symbolic link to a directory as a directory"  # noqa: E501
-)
 @pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
-def test_a_change_through_a_link_to_a_directory_reports_the_watch(
+def test_a_link_to_a_directory_inside_the_tree_gives_one_report_of_the_file(
     harness: _Harness,
 ) -> None:
-    watched = harness.dir
-    target = harness.make("target/a.txt")
-    os.symlink(harness.dir / "target", harness.dir / "link", target_is_directory=True)
+    """The link and its target are one directory, so a change gives one path.
 
-    _, changes = harness.watch(watched)
+    The pass over the tree visits the names of a directory in sorted order, so
+    it reaches `target` before `zlink`, and every observer names the file by
+    the path of the target.
+    """
+    target = harness.make("target/a.txt")
+    os.symlink(harness.dir / "target", harness.dir / "zlink", target_is_directory=True)
+
+    _, changes = harness.watch(harness.dir)
     harness.touch(target)
     harness.wait_for_change(changes)
 
-    # The operating system names the target of the link, and the report names
-    # the watched directory, so the link and its target give one report.
-    assert harness.paths(changes) == {os.fspath(watched)}
+    assert harness.paths(changes) == {target}
 
 
 def test_a_watch_of_a_path_through_a_linked_directory_reports(
@@ -477,7 +479,7 @@ def test_a_watch_of_a_path_through_a_linked_directory_reports(
     The operating system names a change by its resolved path. A provider that
     compared the events with the linked path of the watch would find no event
     inside the watch, and the watch would report nothing. The report names the
-    path the watch holds: the linked path, not the resolved one.
+    file by the path the watch holds: the linked path, not the resolved one.
     """
     if os.name == "nt":
         pytest.skip("a symbolic link to a directory needs extra privilege")
@@ -492,7 +494,7 @@ def test_a_watch_of_a_path_through_a_linked_directory_reports(
         runner.drain(changes)
         runner.make("a.md")
         runner.wait_for_change(changes)
-        assert runner.paths(changes) == {os.fspath(runner.dir)}
+        assert runner.paths(changes) == {os.fspath(runner.dir / "a.md")}
     finally:
         runner.end_all()
 
@@ -518,13 +520,13 @@ def test_a_watched_file_replaced_with_a_link_reports_the_new_watch(
     assert harness.paths(changes) == {old}
 
 
-def test_a_watched_link_to_a_directory_replaced_with_a_file_reports_the_watch(
+def test_a_link_replaced_with_a_file_reports_the_files_of_its_old_target(
     harness: _Harness,
 ) -> None:
     """A connection watches the directory that the link points to.
 
     After the link is replaced with a file, a change of the directory the link
-    pointed to still reports the path the watch holds.
+    pointed to still reports the file by the path the watch holds.
     """
     old = harness.dir / "link"
     os.symlink(harness.dir / "target", old, target_is_directory=True)
@@ -539,7 +541,7 @@ def test_a_watched_link_to_a_directory_replaced_with_a_file_reports_the_watch(
     harness.touch(target)
     harness.wait_for_change(changes)
 
-    assert harness.paths(changes) == {os.fspath(old)}
+    assert harness.paths(changes) == {os.fspath(old / "a.txt")}
 
 
 @pytest.mark.upstream(
@@ -574,7 +576,7 @@ def test_moving_a_watched_file_away_reports_the_watch(harness: _Harness) -> None
 
 @pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
 @pytest.mark.parametrize("watched", ["file", "directory"])
-def test_a_deleted_file_reports_the_watch(harness: _Harness, watched: str) -> None:
+def test_a_deleted_file_reports_its_path(harness: _Harness, watched: str) -> None:
     """A deletion is a change: the watch of the file, or of its directory, reports."""
     file_path = harness.make("file.txt")
     target = file_path if watched == "file" else os.fspath(harness.dir)
@@ -584,7 +586,7 @@ def test_a_deleted_file_reports_the_watch(harness: _Harness, watched: str) -> No
     os.remove(file_path)
     harness.wait_for_change(changes)
 
-    assert harness.paths(changes) == {target}
+    assert harness.paths(changes) == {file_path}
 
 
 @pytest.mark.upstream(
@@ -626,7 +628,7 @@ def test_a_filter_selects_the_watches_below_the_directory(harness: _Harness) -> 
     harness.touch(kept)
     harness.wait_for_change(changes)
 
-    assert harness.paths(changes) == {os.fspath(harness.dir)}
+    assert harness.paths(changes) == {kept}
 
 
 @pytest.mark.upstream(
@@ -638,15 +640,15 @@ def test_two_connections_of_one_tree_keep_their_own_filter(harness: _Harness) ->
     _, first_changes = harness.watch(harness.dir, filter=["first/*.txt"])
     _, second_changes = harness.watch(harness.dir, filter=["second/*.txt"])
 
-    harness.make_and_touch("first/a.txt")
+    first = harness.make_and_touch("first/a.txt")
     harness.wait_for_change(first_changes)
     harness.settle()
-    assert harness.paths(first_changes) == {os.fspath(harness.dir)}
+    assert harness.paths(first_changes) == {first}
     assert second_changes == []
 
-    harness.make_and_touch("second/b.txt")
+    second = harness.make_and_touch("second/b.txt")
     harness.wait_for_change(second_changes)
-    assert harness.paths(second_changes) == {os.fspath(harness.dir)}
+    assert harness.paths(second_changes) == {second}
 
 
 @pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
@@ -666,7 +668,7 @@ def test_an_empty_filter_keeps_the_operating_system_watch(harness: _Harness) -> 
     _, served_changes = harness.watch(watched, filter=["*.txt"])
     harness.touch(file_path)
     harness.wait_for_change(served_changes)
-    assert harness.paths(served_changes) == {os.fspath(watched)}
+    assert harness.paths(served_changes) == {file_path}
 
 
 @pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
@@ -680,7 +682,7 @@ def test_a_directory_named_by_the_filter_lets_the_paths_below_it_through(
     harness.touch(entry)
     harness.wait_for_change(changes)
 
-    assert harness.paths(changes) == {os.fspath(harness.dir)}
+    assert harness.paths(changes) == {entry}
 
 
 @pytest.mark.upstream(
@@ -915,9 +917,10 @@ def test_a_directory_made_after_the_schedule_joins_the_watch_when_the_filter_kee
 
     The observer reports the birth of a directory of a watched path, so the
     provider reads that part of the tree again and puts the kept directories it
-    finds on the observer. A change of a file inside one of them reports a change
-    of the watch, and a change inside a directory the filter keeps out reports
-    nothing, because no watch of the operating system covers it.
+    finds on the observer. The new directory is no change of a file, so it
+    reports nothing. A change of a file inside a kept directory reports the
+    file, and a change inside a directory the filter keeps out reports nothing,
+    because no watch of the operating system covers it.
     """
     harness, schedules = watched_harness
     harness.make("pkg/a.md")
@@ -930,10 +933,8 @@ def test_a_directory_made_after_the_schedule_joins_the_watch_when_the_filter_kee
     kept_dir = os.path.realpath(os.fspath(harness.dir / "pkg" / "deep"))
     harness.wait_for(lambda: kept_dir in _watched(schedules))
     assert os.path.realpath(os.fspath(harness.dir / "other")) not in _watched(schedules)
-    # The new kept directory is a change of the kept directory it stands in, so
-    # the watch reports it before the rule below is checked.
-    harness.wait_for_change(changes)
-    harness.drain(changes)
+    harness.settle(_POLL_WARMUP)
+    assert changes == [], "a new directory is no change of a file"
 
     harness.touch(blocked)
     harness.settle()
@@ -941,7 +942,7 @@ def test_a_directory_made_after_the_schedule_joins_the_watch_when_the_filter_kee
 
     harness.touch(kept)
     harness.wait_for_change(changes)
-    assert harness.paths(changes) == {os.fspath(harness.dir)}
+    assert harness.paths(changes) == {kept}
 
 
 def test_a_directory_moved_into_the_tree_of_a_filter_joins_the_watch(
@@ -951,8 +952,8 @@ def test_a_directory_moved_into_the_tree_of_a_filter_joins_the_watch(
 
     The move is a change of the directory the new directory stands in, which is
     watched, so the provider sees the directory that arrived and watches the kept
-    directories inside it. A change of a file inside them then reports a change
-    of the watch.
+    directories inside it. The move reports nothing, and a change of a file
+    inside them then reports the file.
     """
     harness, schedules = watched_harness
     outside = harness.root_dir / "outside" / "deep"
@@ -978,11 +979,13 @@ def test_a_directory_moved_into_the_tree_of_a_filter_joins_the_watch(
     harness.settle()
     assert blocked_dir not in _watched(schedules)
 
+    assert changes == [], "a directory that moves in is no change of a file"
+
     entry = arrived / "kept" / "a.md"
     harness.settle()
     harness.touch(os.fspath(entry))
     harness.wait_for_change(changes)
-    assert harness.paths(changes) == {os.fspath(harness.dir)}
+    assert harness.paths(changes) == {os.fspath(entry)}
 
 
 def test_a_directory_moved_out_of_the_kept_part_of_the_tree_comes_off_the_observer(
@@ -1010,7 +1013,7 @@ def test_a_directory_moved_out_of_the_kept_part_of_the_tree_comes_off_the_observ
 
     harness.touch(entry)
     harness.wait_for_change(changes)
-    assert harness.paths(changes) == {os.fspath(harness.dir)}
+    assert harness.paths(changes) == {entry}
     changes.clear()
 
     # `skip` is the directory of the filter that keeps its subtree out, so the
@@ -1019,8 +1022,6 @@ def test_a_directory_moved_out_of_the_kept_part_of_the_tree_comes_off_the_observ
     os.rename(os.fspath(deep), os.fspath(harness.dir / "pkg" / "skip" / "deep"))
     # A directory inside a directory that left comes off with it.
     harness.wait_for(lambda: {deep_dir, deeper_dir} <= set(schedules.stopped))
-    # A directory that leaves the tree is a change of the kept directory it left,
-    # so the watch reports the move. The rule below is about what follows it.
     harness.drain(changes)
 
     harness.touch(os.fspath(harness.dir / "pkg" / "skip" / "deep" / "a.md"))
@@ -1036,11 +1037,12 @@ def test_a_deleted_directory_comes_off_the_observer(
 
     A deletion is a change of the directories its path stands under, so the
     provider follows it the same way it follows a move: the directory and the
-    directories below it come off the observer, and the watch reports the change
-    of the kept directory the deleted directory stood in.
+    directories below it come off the observer. The deleted directory is no
+    change of a file, so only a file that the deletion removed can report, and
+    it reports its own path.
     """
     harness, schedules = watched_harness
-    harness.make("pkg/deep/deeper/a.md")
+    removed = harness.make("pkg/deep/deeper/a.md")
     _, changes = harness.watch(harness.dir, filter=_PLAN_FILTER)
     root = os.path.realpath(os.fspath(harness.dir))
     harness.wait_for(lambda: root in _watched(schedules))
@@ -1054,10 +1056,13 @@ def test_a_deleted_directory_comes_off_the_observer(
     shutil.rmtree(os.fspath(deep))
     # A directory below the deleted one comes off with it.
     harness.wait_for(lambda: {deep_dir, deeper_dir} <= set(schedules.stopped))
-    harness.wait_for_change(changes)
-    assert harness.paths(changes) == {os.fspath(harness.dir)}
+    harness.settle()
+    assert harness.paths(changes) <= {removed}
 
 
+@pytest.mark.upstream(
+    "fs-node/watch.spec.ts::Fs::watch::treats a symbolic link to a directory as a directory"  # noqa: E501
+)
 def test_a_symlink_inside_the_tree_schedules_its_target_once(
     watched_harness: tuple[_Harness, _Schedules],
 ) -> None:
@@ -1066,28 +1071,42 @@ def test_a_symlink_inside_the_tree_schedules_its_target_once(
     The pass over the tree follows a symbolic link to a directory, which is
     what the recursive schedule does. A link to a directory the pass has already
     found, and a link that points at a directory above it or at its own
-    directory, are pruned, which is what keeps the pass finite.
+    directory, are pruned, which is what keeps the pass finite. A link to a
+    directory outside the watched directory has no other path, so a change of a
+    file inside its target reports the path through the link.
     """
     harness, schedules = watched_harness
     harness.make("pkg/a.md")
     harness.make("pkg/deep/a.md")
+    outside = harness.root_dir / "far"
+    outside.mkdir()
+    (outside / "a.md").write_text("a", encoding="utf-8")
     os.symlink(
         "deep", os.fspath(harness.dir / "pkg" / "link"), target_is_directory=True
     )
     os.symlink(
+        outside, os.fspath(harness.dir / "pkg" / "far"), target_is_directory=True
+    )
+    os.symlink(
         ".", os.fspath(harness.dir / "pkg" / "deep" / "loop"), target_is_directory=True
     )
-    harness.watch(harness.dir, filter=_PLAN_FILTER)
+    _, changes = harness.watch(harness.dir, filter=_PLAN_FILTER)
 
     root = os.path.realpath(os.fspath(harness.dir))
     expected = {
         root,
         os.path.realpath(os.fspath(harness.dir / "pkg")),
         os.path.realpath(os.fspath(harness.dir / "pkg" / "deep")),
+        os.path.realpath(outside),
     }
     harness.wait_for(lambda: set(_watched(schedules)) == expected)
     scheduled = [path for path, _recursive in schedules.scheduled]
     assert len(scheduled) == len(set(scheduled)), "no directory is watched twice"
+
+    harness.settle(_POLL_WARMUP)
+    harness.touch(os.fspath(outside / "a.md"))
+    harness.wait_for_change(changes)
+    assert harness.paths(changes) == {os.fspath(harness.dir / "pkg" / "far" / "a.md")}
 
 
 def test_a_failure_of_one_directory_of_the_plan_takes_the_kept_ones_off(
@@ -1162,7 +1181,7 @@ def test_two_connections_share_one_watch_of_a_directory(
 
     harness.touch(os.fspath(entry))
     harness.wait_for_change(second_changes)
-    assert harness.paths(second_changes) == {os.fspath(harness.dir)}
+    assert harness.paths(second_changes) == {entry}
     assert first_changes == []
 
     harness.close(second)
@@ -1196,7 +1215,7 @@ def test_the_end_of_a_connection_leaves_the_directories_inside_it_to_another_con
 
     harness.touch(os.fspath(entry))
     harness.wait_for_change(inner_changes)
-    assert harness.paths(inner_changes) == {os.fspath(deep)}
+    assert harness.paths(inner_changes) == {entry}
 
     harness.close(inner)
     harness.wait_for(lambda: deep_dir in schedules.stopped)

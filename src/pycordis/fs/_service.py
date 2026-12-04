@@ -39,10 +39,17 @@ class FsProvider(Protocol):
 
         The provider reports the first `ready` when the initial scan of the
         location is done, and reports a `change` for every file that is
-        modified, replaced, or deleted at or below the location. It reports
-        nothing after the disposer runs. When this method raises, or returns
-        a value that is not callable, the service closes the sink of the call
-        and does not connect the provider.
+        modified, replaced, or deleted at or below the location. A `change`
+        names the changed file: the location itself when the location is a
+        file, and otherwise the path of the file below the location, written
+        with the location as its prefix. The report of a file that a move took
+        away and the report of the file that took its place are two changes,
+        one for each side that the watch holds. A change of a directory, and
+        the creation of a file, are not changes. The provider applies the
+        filter of `options` to the files below a watched directory, and never
+        to the location. It reports nothing after the disposer runs. When this
+        method raises, or returns a value that is not callable, the service
+        closes the sink of the call and does not connect the provider.
 
         Args:
             sink: The event entry point of this connection. It is closed

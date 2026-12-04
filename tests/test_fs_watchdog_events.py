@@ -19,10 +19,15 @@ import pytest
 pytest.importorskip("watchdog")
 
 from watchdog.events import (  # noqa: E402
+    DirCreatedEvent,
+    DirDeletedEvent,
+    DirModifiedEvent,
+    DirMovedEvent,
     FileClosedEvent,
     FileCreatedEvent,
     FileDeletedEvent,
     FileModifiedEvent,
+    FileMovedEvent,
     FileSystemEvent,
     FileSystemEventHandler,
 )
@@ -281,11 +286,26 @@ def test_the_window_of_one_connection_does_not_hold_back_another(rig: _Rig) -> N
     assert (len(first.changes), len(second.changes)) == (1, 1)
 
 
+def test_the_window_of_one_path_does_not_hold_back_another_path(rig: _Rig) -> None:
+    sink, handler, _ = rig.watch(rig.dir)
+
+    handler.dispatch(FileModifiedEvent(rig.path("a.txt")))
+    rig.time.now = WINDOW * 0.5
+    handler.dispatch(FileModifiedEvent(rig.path("b.txt")))
+    handler.dispatch(FileModifiedEvent(rig.path("a.txt")))
+    rig.advance(WINDOW)
+    assert sink.changes == [rig.path("a.txt")]
+
+    rig.advance(WINDOW * 1.5)
+    assert sink.changes == [rig.path("a.txt"), rig.path("b.txt")]
+
+
 def test_the_end_of_a_watch_removes_its_pending_report(rig: _Rig) -> None:
     ended, ended_handler, end = rig.watch(rig.dir)
     kept, _, _ = rig.watch(rig.dir)  # keeps the worker alive
 
     ended_handler.dispatch(FileModifiedEvent(rig.path("a.txt")))
+    ended_handler.dispatch(FileModifiedEvent(rig.path("b.txt")))
     rig.advance(WINDOW * 0.5)
     rig.finish(end)
     rig.advance(WINDOW * 10)
@@ -362,6 +382,18 @@ _EVENTS: list[tuple[WatchFilter | None, type[FileSystemEvent], str, bool]] = [
     (["pkg/*.txt"], FileModifiedEvent, "pkg/deeper/b.txt", False),
     (["pkg/*.txt"], FileModifiedEvent, "skip/c.txt", False),
     (None, FileModifiedEvent, "../sibling.txt", False),
+    (None, DirModifiedEvent, "pkg", False),
+    (None, DirCreatedEvent, "pkg", False),
+    (None, DirDeletedEvent, "pkg", False),
+    (["**/*.py"], FileModifiedEvent, "pkg/a.pyc", False),
+    (["**/*.py"], FileDeletedEvent, "pkg/a.py", True),
+    (
+        [".", "!**/.*", "!**/__pycache__"],
+        FileModifiedEvent,
+        "pkg/__pycache__/a.cpython-312.pyc",
+        False,
+    ),
+    ([".", "!**/.*", "!**/__pycache__"], FileModifiedEvent, "pkg/a.py", True),
 ]
 _EVENT_IDS = [
     "modified",
@@ -378,6 +410,13 @@ _EVENT_IDS = [
     "pattern-too-deep",
     "pattern-other-directory",
     "outside-the-watch",
+    "directory-modified",
+    "directory-created",
+    "directory-deleted",
+    "bytecode-not-kept",
+    "deleted-python-file",
+    "pycache-write-not-kept",
+    "python-file-below-a-package",
 ]
 
 
@@ -396,7 +435,7 @@ def test_an_event_reports_when_its_kind_and_the_filter_keep_it(
     handler.dispatch(event_class(rig.path(relative)))
     rig.advance(WINDOW * 10)
 
-    assert len(sink.changes) == (1 if reported else 0)
+    assert sink.changes == ([rig.path(relative)] if reported else [])
 
 
 def test_a_synthetic_event_reports_no_change(rig: _Rig) -> None:
@@ -422,3 +461,108 @@ def test_an_empty_filter_reports_no_change(rig: _Rig) -> None:
 
     assert directory.changes == []
     assert file.changes == []
+
+
+@pytest.mark.parametrize(
+    ("filter", "source", "destination", "reported"),
+    [
+        (None, "a.txt", "b.txt", ["a.txt", "b.txt"]),
+        (None, "a.txt", "../outside.txt", ["a.txt"]),
+        (None, "../outside.txt", "b.txt", ["b.txt"]),
+        (["*.txt"], "a.tmp", "a.txt", ["a.txt"]),
+        (["*.txt"], "a.txt", "a.tmp", ["a.txt"]),
+        (["*.txt"], "a.tmp", "b.tmp", []),
+    ],
+    ids=[
+        "both-sides-kept",
+        "destination-outside",
+        "source-outside",
+        "atomic-save-through-a-temporary-file",
+        "move-to-a-temporary-name",
+        "neither-side-kept",
+    ],
+)
+def test_each_side_of_a_move_that_the_watch_holds_reports(
+    rig: _Rig,
+    filter: WatchFilter | None,
+    source: str,
+    destination: str,
+    reported: list[str],
+) -> None:
+    sink, handler, _ = rig.watch(rig.dir, filter=filter)
+
+    handler.dispatch(FileMovedEvent(rig.path(source), rig.path(destination)))
+    rig.advance(WINDOW * 10)
+
+    assert sink.changes == [rig.path(name) for name in reported]
+
+
+def test_a_move_of_a_directory_reports_no_change(rig: _Rig) -> None:
+    sink, handler, _ = rig.watch(rig.dir)
+
+    handler.dispatch(DirMovedEvent(rig.path("old"), rig.path("new")))
+    rig.advance(WINDOW * 10)
+
+    assert sink.changes == []
+
+
+def test_a_watched_file_reports_its_own_path_for_each_side_of_a_move(
+    rig: _Rig,
+) -> None:
+    sink, handler, _ = rig.watch(rig.path("a.txt"))
+
+    handler.dispatch(FileModifiedEvent(rig.path("b.txt")))
+    handler.dispatch(FileMovedEvent(rig.path("a.tmp"), rig.path("a.txt")))
+    rig.advance(WINDOW * 10)
+
+    assert sink.changes == [rig.path("a.txt")]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link to a directory needs a privilege")
+@pytest.mark.parametrize("target", ["outside", "inside"])
+def test_a_file_below_the_target_of_a_link_reports_through_the_first_path_of_the_pass(
+    rig: _Rig, target: str
+) -> None:
+    """A directory that the pass reaches through a link reports the path of the link.
+
+    A target outside the watched directory has no other path. A target inside it
+    is reached once, through the first name in sorted order, so one directory has
+    one path.
+    """
+    watched = Path(rig.path("watched"))
+    deep = (
+        watched / "pkg" / "deep" if target == "inside" else Path(rig.path("far/deep"))
+    )
+    deep.mkdir(parents=True)
+    link = watched / "pkg" / "link"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(deep, link, target_is_directory=True)
+    sink, handler, _ = rig.watch(os.fspath(watched))
+
+    handler.dispatch(FileModifiedEvent(os.path.join(os.path.realpath(deep), "a.txt")))
+    rig.advance(WINDOW * 10)
+
+    # `deep` sorts before `link`, so a target inside the tree is reached as itself.
+    expected = "pkg/deep/a.txt" if target == "inside" else "pkg/link/a.txt"
+    assert sink.changes == [os.path.join(watched, *expected.split("/"))]
+
+
+@pytest.mark.parametrize(
+    ("directory", "reported"),
+    [("pkg/new", True), ("other", False)],
+    ids=["kept", "kept-out"],
+)
+def test_a_directory_made_after_the_schedule_reports_its_files_when_the_filter_keeps_it(
+    rig: _Rig, directory: str, reported: bool
+) -> None:
+    """A new directory reports nothing; a kept file in it reports."""
+    sink, handler, _ = rig.watch(rig.dir, filter=["pkg/**"])
+    Path(rig.path(directory)).mkdir(parents=True)
+
+    handler.dispatch(DirCreatedEvent(rig.path(directory)))
+    rig.advance(WINDOW * 10)
+    assert sink.changes == []
+
+    handler.dispatch(FileModifiedEvent(rig.path(f"{directory}/a.txt")))
+    rig.advance(WINDOW * 20)
+    assert sink.changes == ([rig.path(f"{directory}/a.txt")] if reported else [])
