@@ -9,7 +9,9 @@ pip install 'pycordis2[watchdog]'
 
 Only this module imports `watchdog`. Neither `pycordis` nor `pycordis.fs`
 imports it, so a program that uses another provider runs without the package.
-Without the extra, the import of this module raises `ImportError` that names
+Without the extra, the import of this module still succeeds, so a documentation
+build or a type check can read it: `HAS_WATCHDOG` tells whether the package is
+present, and the `WatchdogProvider` constructor raises `ImportError` that names
 the extra.
 
 The provider starts no thread and reads no directory at import or at load. It
@@ -21,6 +23,7 @@ import logging
 import os
 import threading
 import time
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -233,7 +236,7 @@ def _watched_directories(
 # A strategy decides how the provider puts a watch on one kind of observer. The two
 # kinds differ in what one schedule costs the operating system, so the provider asks
 # the strategy of its observer and holds no flag about the observer.
-class _Strategy:
+class _Strategy(ABC):
     """How the provider schedules the directories of one kind of observer.
 
     A strategy has three operations: `plan` gives the schedules a connection
@@ -274,14 +277,15 @@ class _Strategy:
             return [(connection.root, "", False)]
         return self._plan_tree(connection)
 
+    @abstractmethod
     def _plan_tree(self, connection: "_Connection") -> list[tuple[str, str, bool]]:
         """Give the schedules of a watch of a directory that reports."""
-        raise NotImplementedError
 
+    @abstractmethod
     def follows(self, connection: "_Connection") -> bool:
         """Tell whether a change of a directory is work for the connection."""
-        raise NotImplementedError
 
+    @abstractmethod
     def follow(
         self, runner: "_Runner", observer: BaseObserver, command: "_Command"
     ) -> None:
@@ -292,7 +296,6 @@ class _Strategy:
             observer: The observer of the runner.
             command: The request, with the connection and the directory.
         """
-        raise NotImplementedError
 
 
 class _TreeStrategy(_Strategy):
@@ -800,7 +803,6 @@ class WatchdogProvider(BaseProvider):
 
     Attributes:
         ctx: The context of the provider's fiber, given by the loader.
-        config: The `ProviderConfig` the loader passed, with the mount point.
     """
 
     # The clock times the events, and the wait blocks the worker until the next
