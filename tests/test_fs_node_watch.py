@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from pycordis import Context, CordisError, Deferred, ImmediateScheduler
-from pycordis.fs import FsService, Watcher, WatchFilter
+from pycordis.fs import FsService, Watcher
 from pycordis.fs import watchdog as watchdog_module
 from pycordis.fs.watchdog import (
     HAS_WATCHDOG,
@@ -405,28 +405,6 @@ def test_an_observer_that_does_not_start_fails_the_watch_and_ends_the_worker(
     harness.wait_for(lambda: not _worker_threads())
 
 
-def test_several_reports_of_one_file_cause_one_change(
-    harness: _Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Events for one path inside one coalescing window give one report of it."""
-    # The two writes have to fall inside one window. A loaded machine can delay
-    # the second write for longer than the real window, so the test widens the
-    # window to a time that no such delay reaches, and waits for it to end.
-    window = 1.0
-    monkeypatch.setattr(watchdog_module, "_COALESCE_SECONDS", window)
-    file_path = harness.make("file.txt")
-    _, changes = harness.watch(file_path)
-    harness.drain(changes)
-
-    harness.touch(file_path)
-    harness.touch(file_path)
-    harness.wait_for_change(changes, retouch=False)
-    harness.settle(window)
-
-    assert len(changes) == 1
-    assert harness.paths(changes) == {file_path}
-
-
 def test_the_provider_holds_no_thread_after_its_last_watch_ends(
     harness: _Harness,
 ) -> None:
@@ -609,44 +587,6 @@ def test_a_deleted_file_reports_the_watch(harness: _Harness, watched: str) -> No
     assert harness.paths(changes) == {target}
 
 
-@pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
-def test_a_deleted_file_follows_the_filter_of_the_watch(harness: _Harness) -> None:
-    """The filter decides about a deleted file as it does about a modified one."""
-    blocked = harness.make("a.md")
-    kept = harness.make("b.txt")
-    _, changes = harness.watch(harness.dir, filter=["*.txt"])
-    harness.drain(changes)
-
-    os.remove(blocked)
-    harness.settle()
-    harness.settle()
-    assert changes == []
-
-    os.remove(kept)
-    harness.wait_for_change(changes)
-    assert harness.paths(changes) == {os.fspath(harness.dir)}
-
-
-def test_a_change_outside_the_watched_directory_reports_nothing_to_the_watch(
-    harness: _Harness,
-) -> None:
-    """A path outside a watch, above it or beside it, never reports to the watch."""
-    entry = harness.make("watched/a.txt")
-    outside = harness.make("sibling.txt")
-    _, below = harness.watch(harness.dir / "watched")
-    _, beside = harness.watch(harness.dir / "beside")
-    harness.drain(below)
-    harness.drain(beside)
-
-    harness.touch(entry)
-    harness.wait_for(lambda: bool(below))
-    harness.settle()
-
-    assert harness.paths(below) == {os.fspath(harness.dir / "watched")}
-    assert beside == []
-    assert os.fspath(outside) not in "".join(below)
-
-
 @pytest.mark.upstream(
     "fs-node/watch.spec.ts::Fs::watch::passes `filter` the paths relative to the watched directory and their types"  # noqa: E501
 )
@@ -679,19 +619,13 @@ def test_the_filter_gets_the_entry_path_and_its_type(harness: _Harness) -> None:
 )
 @pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
 def test_a_filter_selects_the_watches_below_the_directory(harness: _Harness) -> None:
-    """A pattern of a directory selects the paths below it, and blocks the rest."""
+    """A pattern of a directory selects the paths below it."""
     kept = harness.make("pkg/a.txt")
-    blocked = harness.make("pkg/deeper/b.txt")
-    blocked_dir = harness.make("skip/c.txt")
     _, changes = harness.watch(harness.dir, filter=["pkg/*.txt"])
 
     harness.touch(kept)
     harness.wait_for_change(changes)
-    assert harness.paths(changes) == {os.fspath(harness.dir)}
 
-    for path in (blocked, blocked_dir):
-        harness.touch(path)
-    harness.settle()
     assert harness.paths(changes) == {os.fspath(harness.dir)}
 
 
@@ -715,23 +649,6 @@ def test_two_connections_of_one_tree_keep_their_own_filter(harness: _Harness) ->
     assert harness.paths(second_changes) == {os.fspath(harness.dir)}
 
 
-@pytest.mark.upstream(
-    "fs-node/watch.spec.ts::Fs::watch::keeps no entry with an empty `filter`"
-)
-def test_an_empty_filter_reports_no_change(harness: _Harness) -> None:
-    """An empty filter has no rule, so a change of the watch reports nothing."""
-    file_path = harness.make("a.txt")
-    _, changes = harness.watch(harness.dir, filter=[])
-    _, file_changes = harness.watch(file_path, filter=[])
-
-    harness.touch(file_path)
-    harness.settle()
-    harness.settle()
-
-    assert changes == []
-    assert file_changes == []
-
-
 @pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
 def test_an_empty_filter_keeps_the_operating_system_watch(harness: _Harness) -> None:
     """The schedule of a filtered directory stays while the watch reports nothing.
@@ -750,35 +667,6 @@ def test_an_empty_filter_keeps_the_operating_system_watch(harness: _Harness) -> 
     harness.touch(file_path)
     harness.wait_for_change(served_changes)
     assert harness.paths(served_changes) == {os.fspath(watched)}
-
-
-@pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
-@pytest.mark.parametrize(
-    ("directory", "filter"),
-    [
-        (".dbg", ["*.txt", "!.dbg"]),
-        ("build", ["**/*.txt", "!build"]),
-        ("build", lambda path, is_dir: path != "build" if is_dir else True),
-    ],
-    ids=["dotted-pattern", "trailing-negation", "callable"],
-)
-def test_a_directory_of_the_filter_blocks_the_events_below_it(
-    harness: _Harness, directory: str, filter: WatchFilter
-) -> None:
-    """A directory the filter blocks keeps its whole subtree out of the watch."""
-    blocked = harness.make(f"{directory}/a.txt")
-    kept = harness.make("b.txt")
-    _, changes = harness.watch(harness.dir, filter=filter)
-    harness.drain(changes)
-
-    harness.touch(blocked)
-    harness.settle()
-    harness.settle()
-    assert changes == []
-
-    harness.touch(kept)
-    harness.wait_for_change(changes)
-    assert harness.paths(changes) == {os.fspath(harness.dir)}
 
 
 @pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)

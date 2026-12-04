@@ -5897,7 +5897,7 @@ note = "A file watch ignores the filter. Test: `test_a_filter_does_not_hide_a_wa
 status = "adapted"
 hash = "c3fbecc519892ee1442e7a6f3f12909316242cc58607387b6e8aa070ec2b066a"
 divergence = "fs-watchdog"
-note = "An operating-system report of the watched directory is an event of the watch, not an event below it, so the filter does not decide it. Test: `test_the_filter_gets_the_entry_path_and_its_type` and `test_a_directory_of_the_filter_blocks_the_events_below_it` in tests/test_fs_node_watch.py."
+note = "An operating-system report of the watched directory is an event of the watch, not an event below it, so the filter does not decide it. Tests: `test_the_filter_gets_the_entry_path_and_its_type` in tests/test_fs_node_watch.py and `test_an_event_reports_when_its_kind_and_the_filter_keep_it` in tests/test_fs_watchdog_events.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::does not call a listener removed by another one in the same dispatch"]
 status = "ported"
@@ -5933,7 +5933,7 @@ note = "A provider error reaches the sink, and the sink gives it to the `error` 
 status = "adapted"
 hash = "a10aa6448d3fcc430c42d07dc7cc3d024f0cc8f9bb688d6ded0aec59a54ccded"
 divergence = "fs-watchdog"
-note = "An empty list compiles to the rule that keeps nothing, and the watch reports nothing. Test: `test_an_empty_filter_reports_no_change` in tests/test_fs_node_watch.py and `test_the_compiled_filter_gives_the_keep_rules` in tests/test_fs.py."
+note = "An empty list compiles to the rule that keeps nothing, and the watch reports nothing. Tests: `test_an_empty_filter_reports_no_change` in tests/test_fs_watchdog_events.py and `test_the_compiled_filter_gives_the_keep_rules` in tests/test_fs.py."
 
 [items."fs-node/watch.spec.ts::Fs::watch::keeps watching a file replaced through renames"]
 status = "adapted"

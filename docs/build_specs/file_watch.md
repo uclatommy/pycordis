@@ -1,6 +1,6 @@
 # Build Spec: File Watch Service
 
-**Status**: ⏳ In progress — increments 1–10 are done; increments 11–13 remediate the review of
+**Status**: ⏳ In progress — increments 1–11 are done; increments 11–13 remediate the review of
 pull request #27 (five must-fix defects, seven should-fix items); spec 1 of 2 (see
 [Dependencies](#dependencies)). The release level is a patch increment (Decision 9).
 
@@ -1399,7 +1399,65 @@ needs (the reported paths, the threads, the platform limits), and move the sched
 `#` comments at the code they describe; read each docstring as a new user would, and shorten any
 sentence that needs a second reading
 
-**Status**: ⏳ Planned
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `src/pycordis/fs/watchdog.py` — `_ReportWindow` holds the coalescing rule: the first event of a connection
+  opens a window, an event inside it adds nothing, and `take_due(now)` and `wait_for(now)` give the due
+  reports and the wait; it holds no clock and no lock, because the worker thread is its only caller
+- `src/pycordis/fs/watchdog.py` — `_Dispatch` has no timer and no due time; a change of the watched path is a
+  `_CHANGED` request through the same `_Notifier` as a change of a directory, and `_Dispatch.stop` is gone
+- `src/pycordis/fs/watchdog.py` — `WatchdogProvider._notify` replaces `_report_directory`; it stamps a
+  `_CHANGED` request with the provider clock on the dispatch thread and drops a request when no worker is live
+- `src/pycordis/fs/watchdog.py` — `_Runner` takes a clock and a wait function; `_serve_until_idle` replaces
+  `_drain` and waits for the next request or the next due report, and the worker ends only when no
+  connection is live, nothing is queued, and no report is pending; `_end` drops the pending report of the
+  connection that ends
+- `src/pycordis/fs/watchdog.py` — `WatchdogProvider._clock` and `_wait` are class attributes that default to
+  `time.monotonic` and `Queue.get`; a subclass replaces them (no public name changes). The `WatchdogProvider`
+  docstring keeps the reported paths, the threads, and the platform limits, and the schedule details stay in
+  the docstrings of the strategy classes
+- `tests/test_fs_watchdog_events.py` (new) — synthetic `watchdog` events on an observer that watches nothing,
+  with a clock that the test sets: the window rule, the end of a watch, the thread count of a burst, and
+  the event kinds and filters that report or do not
+- `tests/test_fs_node_watch.py` — the five tests of an absent report move out or lose their absence part
+- `conformance/ledger.toml`, `docs/architecture.md` — the notes and the `fs-watchdog` test list name the moved tests
+
+**Tests**:
+
+- `uv run pytest`: 1977 passed; `ruff check .` and `ruff format --check .` are clean
+- `tests/test_fs_watchdog_events.py`: 25 cases in 0.6 s, with no sleep in a test; repeated runs pass. The cases include the event after the end of a watch, the event after the last watch, and a failed report.
+  Removing the `release` call in `_end` fails `test_the_end_of_a_watch_removes_its_pending_report`, and
+  removing the fire before a request fails the two window cases that need it
+- Moved to synthetic events: `test_a_deleted_file_follows_the_filter_of_the_watch`,
+  `test_a_change_outside_the_watched_directory_reports_nothing_to_the_watch`,
+  `test_an_empty_filter_reports_no_change` (it keeps its `upstream` marker), and
+  `test_a_directory_of_the_filter_blocks_the_events_below_it`; `test_a_filter_selects_the_watches_below_the_directory`
+  loses its absence half and keeps its marker
+- Real-system tests that still assert an absence after `settle()`: `test_a_ended_watch_reports_no_change`,
+  `test_the_provider_reports_ready_once`, `test_two_connections_of_one_tree_keep_their_own_filter`, and
+  the first half of `test_an_empty_filter_keeps_the_operating_system_watch`. They test the connection, not a rule
+  of the filter or of the event kind, so only the real system can show them, and a late report is not detected
+
+**Deviations**:
+
+- The synthetic tests are in a new file, `tests/test_fs_watchdog_events.py`, not in `test_fs_threading.py` and
+  `test_fs_node_watch.py` as the plan said: `test_fs_node_watch.py` carries the module mark `slow`, and the
+  new tests take 0.6 s in all
+- `test_several_reports_of_one_file_cause_one_change` is deleted and no replacement is added: the plan's
+  "a real write reports the path at least once" is `test_a_watched_file_reports_its_own_path`
+- The request of a report carries the event time, which the dispatch thread reads from the provider clock, so
+  the worker applies the rule to the time of the event and not to the time at which it serves the request. The
+  plan did not say this; without it a late worker splits one window into two reports
+- The test of the thread count does not fail against the `Timer` code, because it needs the clock seam that
+  the old code does not have; it fails the old behavior in principle (pending reports hold no thread now),
+  and the mutations above show that the other cases catch their rules
+
+**Manual validation**:
+
+- The maintainer confirmed the burst session of the increment: a burst of writes gives one or two reports of
+  the file path and no `Timer` thread
 
 ### Increment 12: Report rules
 

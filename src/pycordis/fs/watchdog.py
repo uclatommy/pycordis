@@ -24,8 +24,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from queue import Queue
-from threading import Timer
+from queue import Empty, Queue
 from typing import TYPE_CHECKING, ClassVar
 
 from pycordis.deferred import Deferred
@@ -67,11 +66,11 @@ WORKER_NAME = "pycordis-fs-watchdog"
 """The name of the thread that schedules and releases the watches."""
 
 _COALESCE_SECONDS = 0.05
-"""The time an event of a path counts as the same change as an earlier event.
+"""The time an event counts as the same change as an earlier event of its key.
 
 An observer reports one change as several events that name the path and its
 directory in any order, within a few milliseconds. A rename gives one event
-for the path it moved away and one for the path that replaced it. The handler
+for the path it moved away and one for the path that replaced it. The worker
 reports the change once, so the second event of the pair inside this window
 adds nothing.
 """
@@ -114,6 +113,9 @@ _REMOVED = "removed"
 _CONNECT = "connect"
 """The request that puts one connection on the observer."""
 
+_CHANGED = "changed"
+"""The request that holds one report of a change for its window."""
+
 _RELEASE = "release"
 """The request that takes one connection off the observer."""
 
@@ -126,8 +128,14 @@ separator a filter pattern uses, and whether the path is a directory, and tells
 whether the watch keeps the path."""
 
 type _Notifier = Callable[["_Connection", str, str], None]
-"""Hands one change of a directory to the worker of the provider: the
-connection that reported the change, `_ADDED` or `_REMOVED`, and the directory."""
+"""Hands one request of a handler to the worker of the provider: the connection
+that reported it, `_CHANGED` for a change of the watched path or `_ADDED` or
+`_REMOVED` for a change of a directory, and the directory (empty for
+`_CHANGED`)."""
+
+type _Wait = Callable[[Queue["_Command"], float | None], "_Command"]
+"""Takes the next request off the queue of the worker, and raises `Empty` when
+no request arrives within the given seconds. `None` waits without a limit."""
 
 _MISSING_PACKAGE = (
     "pycordis.fs.watchdog needs the watchdog package; install the extra with "
@@ -417,17 +425,70 @@ def _select_strategy(observer: type) -> _Strategy:
     )
 
 
+def _wait_for_command(commands: Queue["_Command"], timeout: float | None) -> "_Command":
+    """Wait for the next request of the worker, for at most `timeout` seconds."""
+    return commands.get(timeout=timeout)
+
+
+class _ReportWindow:
+    """The rule that gives one report for the events of one connection in a window.
+
+    The first event of a connection opens a window of `_COALESCE_SECONDS`, and
+    the report is due when the window ends. An event inside the window adds
+    nothing: a listener reads the current content, so it loses nothing, and the
+    provider promises at least one report of a change, not one report for each
+    event. An event after the window opens the next one. The worker thread is
+    the only caller, so the window holds no lock. The caller gives the time, so
+    the rule holds no clock.
+    """
+
+    __slots__ = ("_due", "_seconds")
+
+    def __init__(self, seconds: float) -> None:
+        """Create a window rule with no report pending.
+
+        Args:
+            seconds: The length of one window.
+        """
+        self._seconds = seconds
+        self._due: dict[_Connection, float] = {}
+
+    def __bool__(self) -> bool:
+        """Tell whether a report is pending."""
+        return bool(self._due)
+
+    def request(self, connection: "_Connection", at: float) -> None:
+        """Count an event of `connection` at `at`; open its window if none is open."""
+        self._due.setdefault(connection, at + self._seconds)
+
+    def release(self, connection: "_Connection") -> None:
+        """Drop the pending report of a connection that has ended."""
+        self._due.pop(connection, None)
+
+    def take_due(self, now: float) -> list["_Connection"]:
+        """Remove and return the connections whose window has ended by `now`."""
+        due = [connection for connection, at in self._due.items() if at <= now]
+        for connection in due:
+            del self._due[connection]
+        return due
+
+    def wait_for(self, now: float) -> float | None:
+        """Give the seconds until the next report is due, or `None` if none waits."""
+        if not self._due:
+            return None
+        return max(0.0, min(self._due.values()) - now)
+
+
 class _Dispatch(FileSystemEventHandler):
     """The handler that turns the events of one connection into changes.
 
     `watchdog` calls this handler on the dispatch thread of the observer, once
     for each directory the connection has scheduled. The handler tells which
-    events change the path of the connection, hands the watched path to the
-    sink, which carries it to the owner thread, and hands a change of a
-    directory to the worker of the provider. The handler runs no listener,
-    reads no directory, and moves no schedule: a listener runs only on the
-    owner thread of the context, and the worker is the one thread that reads
-    directories and moves schedules.
+    events change the path of the connection, and hands each such change, and
+    each change of a directory, to the worker of the provider. The handler runs
+    no listener, reads no directory, moves no schedule, and holds no report: a
+    listener runs only on the owner thread of the context, and the worker is
+    the one thread that reads directories, moves schedules, and times reports.
 
     Every report names the watched path, and never a path inside it. For a
     watch of a directory, a change of a kept path below the directory is a
@@ -441,7 +502,7 @@ class _Dispatch(FileSystemEventHandler):
     reports no change.
     """
 
-    __slots__ = ("_connection", "_notify", "_report_due", "_report_timer")
+    __slots__ = ("_connection", "_notify")
 
     def __init__(self, connection: "_Connection", notify: _Notifier) -> None:
         """Create the handler of one connection.
@@ -451,13 +512,11 @@ class _Dispatch(FileSystemEventHandler):
                 the resolved directory its schedules run on, the watched file
                 when the watch names one, the filter of the watch, and whether
                 the watch reports nothing.
-            notify: Called with the connection and one change of a directory, to
-                hand that change to the worker of the provider.
+            notify: Called with the connection and one request, to hand the
+                request to the worker of the provider.
         """
         self._connection = connection
         self._notify = notify
-        self._report_timer: Timer | None = None
-        self._report_due = 0.0
 
     def dispatch(self, event: FileSystemEvent) -> None:
         """Report a change to the watched path, if the event is one.
@@ -491,10 +550,6 @@ class _Dispatch(FileSystemEventHandler):
             self._changed(path, event.is_directory)
         elif kind == "deleted" and not event.is_directory:
             self._changed(path, False)
-
-    def stop(self) -> None:
-        """Cancel the pending report and stop reporting."""
-        self._cancel_report()
 
     def _hand_off_directory(self, kind: str, event: FileSystemEvent) -> None:
         """Hand one change of a directory to the worker that follows directories.
@@ -532,7 +587,7 @@ class _Dispatch(FileSystemEventHandler):
         """Report the watched path when a change of `path` reaches it."""
         if not self._reached(path, is_dir):
             return False
-        self._schedule_report()
+        self._notify(self._connection, _CHANGED, "")
         return True
 
     def _reached(self, path: str, is_dir: bool) -> bool:
@@ -570,38 +625,6 @@ class _Dispatch(FileSystemEventHandler):
         assert keep is not None  # noqa: S101 - _reached checks it
         assert entry is not None  # noqa: S101 - _reached checks it
         return keep(entry, is_dir)
-
-    def _schedule_report(self) -> None:
-        """Report the watched path once, at the end of the current window.
-
-        An observer reports one change as several events, and a rename reports
-        the path it moved away and the path that replaced it. They change the
-        watched path once, so they give one report of it. A later change
-        inside the same window is reported with the change it came with: a
-        listener reads the current content, so it loses nothing, and pycordis
-        asks for at least one report of a change, not for a report per change.
-        """
-        now = time.monotonic()
-        timer = self._report_timer
-        if timer is not None and now < self._report_due:
-            return
-        if timer is not None:
-            timer.cancel()
-        self._report_due = now + _COALESCE_SECONDS
-        self._report_timer = Timer(_COALESCE_SECONDS, self._fire)
-        self._report_timer.start()
-
-    def _cancel_report(self) -> None:
-        """Undo a scheduled report of a connection that has ended."""
-        timer = self._report_timer
-        self._report_timer = None
-        if timer is not None:
-            timer.cancel()
-
-    def _fire(self) -> None:
-        """Carry the one report of the window to the owner thread."""
-        connection = self._connection
-        connection.sink.change(connection.watch_path)
 
 
 @dataclass(slots=True, eq=False)
@@ -671,12 +694,14 @@ class _Command:
         connection: The connection the request is about.
         done: For a release request, the `Deferred` the worker resolves once
             the connection is released.
-        kind: What the worker is asked to do: `_CONNECT`, `_RELEASE`, or
-            `_DIRECTORY`.
+        kind: What the worker is asked to do: `_CONNECT`, `_RELEASE`,
+            `_DIRECTORY`, or `_CHANGED`.
         directory: For a change of a directory, the directory the observer
             reported, in its resolved form; the empty string otherwise.
         change: For a change of a directory, `_ADDED` when a directory stands at
             that path and `_REMOVED` when a directory has left it.
+        at: For a change of the watched path, the time of the event on the clock
+            of the provider.
     """
 
     connection: _Connection
@@ -684,6 +709,7 @@ class _Command:
     kind: str = _CONNECT
     directory: str = ""
     change: str = _ADDED
+    at: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -712,46 +738,26 @@ class WatchdogProvider(BaseProvider):
 
     The provider runs one `watchdog` observer and one worker thread, named
     `pycordis-fs-watchdog`, and starts both when the first watch arrives. The
-    worker schedules a watch and reports `ready` once the schedule of that
-    watch returns, so the first watch of a directory reads its entries once, on
-    that thread. The owner thread only queues the request, so starting a watch
-    and ending one never waits for the worker. When the last watch of the
-    provider ends, the worker releases it, stops the observer, and ends, so a
-    process keeps no thread of a provider that serves no watch. A later watch
-    starts a new worker with a new observer.
+    worker schedules and releases the watches, and it reports `ready` when the
+    schedule of a watch returns, so starting or ending a watch never waits for
+    the file system on the owner thread. The worker also holds each report for a
+    short window, so several events of one change give one `change`. When the
+    last watch ends, the worker stops the observer and ends, so a provider with
+    no watch holds no thread. The provider starts no other thread of its own.
 
-    Each schedule of a directory makes `watchdog` run one emitter thread, so an
-    observer that needs one schedule per directory runs one emitter thread for
-    each watched directory. An observer for inotify serves every schedule of a
-    provider from one shared descriptor, so those schedules cost one descriptor
-    and one watch each. A provider that watches a large kept tree on such an
-    observer therefore runs one emitter thread per watched directory, and its
-    whole watch costs the process one file descriptor.
-
-    The provider schedules by the observer it runs. An observer that needs one
-    operating-system watch for each watched directory gets one schedule for the
-    watched directory and one for each directory below it that the filter keeps,
-    which the worker reads once when the watch starts, so a directory the filter
-    does not keep is never watched; that observer reports a new directory by
-    itself, so the worker then reads the new directory and schedules the kept
-    directories inside it, and takes the schedules of a directory that moves
-    away or is deleted off the observer again. An observer that watches a whole
-    tree with one schedule gets the watched directory and its whole tree in one
-    schedule, and keeps the filter as a rule over the events, because that
-    observer gives the provider no directory it can leave out. A watch of a
-    file, and a watch whose filter has no rule, are served by the schedule of
-    one directory on either observer.
+    The observer adds emitter threads: an observer that needs one watch for each
+    directory (`inotify`, `kqueue`, polling) runs one emitter thread for each
+    watched directory. A directory that the filter does not keep is not watched
+    on such an observer. On macOS and Windows one recursive watch covers the
+    tree, and the filter applies to its events.
 
     A report names the path the watch holds, and no other path. A change of a
     file below a watched directory is a change of that directory, so the report
     names the directory. A watch of a file reports its own path, and a rename
     that replaces the file gives one report of that path. A deletion of a file
     is a change of it, and so is a move of a file out of the watched tree, which
-    Linux and Windows report as a deletion. The provider follows
-    symbolic links, which is what the platform watches: it compares an event
-    with the resolved form of the watch path, so a watch path that goes through
-    a symbolic link still reports, and the report names the linked path the
-    watch holds.
+    Linux and Windows report as a deletion. A watch path that goes through a
+    symbolic link reports the linked path.
 
     A failure of a schedule reaches the `error` listeners of its watch. An
     emitter failure that `watchdog` does not raise cannot reach them: the
@@ -774,6 +780,11 @@ class WatchdogProvider(BaseProvider):
         ctx: The context of the provider's fiber, given by the loader.
         config: The `ProviderConfig` the loader passed, with the mount point.
     """
+
+    # The clock times the events, and the wait blocks the worker until the next
+    # request or the next due report. A subclass replaces them to control time.
+    _clock: ClassVar[Callable[[], float]] = staticmethod(time.monotonic)
+    _wait: ClassVar[_Wait] = staticmethod(_wait_for_command)
 
     def __init__(self, ctx: "Context", config: WatchdogConfig | None = None) -> None:
         """Create the provider; it mounts at `config.mount` when its fiber loads.
@@ -839,7 +850,7 @@ class WatchdogProvider(BaseProvider):
             keep,
             silent,
         )
-        connection.handler = _Dispatch(connection, self._report_directory)
+        connection.handler = _Dispatch(connection, self._notify)
         with self._lock:
             self._submit(_Command(connection))
 
@@ -859,37 +870,42 @@ class WatchdogProvider(BaseProvider):
 
         return dispose
 
-    def _report_directory(
-        self, connection: _Connection, change: str, path: str
-    ) -> None:
-        """Hand one change of a directory of one connection to the worker.
+    def _notify(self, connection: _Connection, kind: str, path: str) -> None:
+        """Hand one request of a handler to the worker.
 
         The handler of a connection calls this on the dispatch thread of the
         observer. Queuing the request is all the handler does, so the dispatch
-        thread never reads a directory and never moves a schedule it dispatches
-        for. The worker follows the change on its own thread.
+        thread never reads a directory, never moves a schedule it dispatches
+        for, and never holds a report. The worker serves the request on its own
+        thread.
 
         Args:
-            connection: The connection the directory belongs to.
-            change: `_ADDED` when a directory stands at `path`, `_REMOVED` when
-                a directory has left `path`.
-            path: The directory the observer reported.
+            connection: The connection the request belongs to.
+            kind: `_CHANGED` for a change of the watched path, `_ADDED` when a
+                directory stands at `path`, or `_REMOVED` when a directory has
+                left `path`.
+            path: The directory the observer reported; empty for `_CHANGED`.
         """
-        if not self._strategy.follows(connection):
+        if kind == _CHANGED:
+            command = _Command(connection, kind=_CHANGED, at=self._clock())
+        elif self._strategy.follows(connection):
+            command = _Command(
+                connection,
+                kind=_DIRECTORY,
+                directory=os.path.realpath(path),
+                change=kind,
+            )
+        else:
             return
-        directory = os.path.realpath(path)
         with self._lock:
             runner = self._runner
             if runner is None or runner.dead:
-                # No worker serves a watch, so no live connection has a directory
-                # to follow: the schedules of a connection end with its release,
-                # and a request of this kind is no reason to start a worker.
+                # No worker serves a watch, so no live connection has a request:
+                # the schedules and the reports of a connection end with its
+                # release, and a request of this kind is no reason to start a
+                # worker.
                 return
-            self._submit(
-                _Command(
-                    connection, kind=_DIRECTORY, directory=directory, change=change
-                )
-            )
+            self._submit(command)
 
     @staticmethod
     def _compile(options: WatchOptions) -> tuple[_Keep | None, bool]:
@@ -929,7 +945,9 @@ class WatchdogProvider(BaseProvider):
         """
         runner = self._runner
         if runner is None or runner.dead:
-            runner = self._runner = _Runner(self._lock, self._detach, self._strategy)
+            runner = self._runner = _Runner(
+                self._lock, self._detach, self._strategy, self._clock, self._wait
+            )
             runner.thread.start()
         runner.submit(command)
 
@@ -951,12 +969,15 @@ class _Runner:
     """
 
     __slots__ = (
+        "_clock",
         "_commands",
         "_connections",
         "_detach",
         "_lock",
         "_scheduled",
         "_strategy",
+        "_wait",
+        "_window",
         "dead",
         "thread",
     )
@@ -966,6 +987,8 @@ class _Runner:
         lock: threading.Lock,
         detach: Callable[["_Runner"], None],
         strategy: _Strategy,
+        clock: Callable[[], float],
+        wait: _Wait,
     ) -> None:
         """Create the thread and the queue; start nothing.
 
@@ -975,10 +998,15 @@ class _Runner:
             detach: Called with the lock held when the runner ends, so the
                 provider starts a new runner for a later request.
             strategy: The strategy of the observer this runner starts.
+            clock: Gives the time that the report windows count in.
+            wait: Takes the next request off the queue, within a time limit.
         """
         self._lock = lock
         self._detach = detach
         self._strategy = strategy
+        self._clock = clock
+        self._wait = wait
+        self._window = _ReportWindow(_COALESCE_SECONDS)
         self._commands: Queue[_Command] = Queue()
         # The connections the runner has put on its observer, and therefore the
         # reason it is still alive, and the directories the generation watches,
@@ -993,7 +1021,7 @@ class _Runner:
         self._commands.put(command)
 
     def _work(self) -> None:
-        """Serve the requests, and end when no connection is live."""
+        """Serve the requests and the due reports until no connection is live."""
         try:
             observer: BaseObserver = Observer()
             observer.start()
@@ -1001,7 +1029,7 @@ class _Runner:
             self._fail(error)
             return
         while True:
-            self._drain(observer)
+            self._serve_until_idle(observer)
             with self._lock:
                 if self._connections or not self._commands.empty():
                     continue
@@ -1034,18 +1062,58 @@ class _Runner:
             elif not command.connection.abandoned:
                 command.connection.sink.error(error)
 
-    def _drain(self, observer: BaseObserver) -> None:
-        """Serve every request queued at this moment."""
+    def _serve_until_idle(self, observer: BaseObserver) -> None:
+        """Serve requests and due reports until nothing is queued, pending, or live.
+
+        While a connection is live the worker waits for its next request, and
+        while a report is pending it waits no longer than the report is due, so
+        the worker ends only when it has nothing left to report.
+        """
         while True:
-            command = self._commands.get()
-            if command.kind == _RELEASE:
-                self._release(observer, command)
-            elif command.kind == _DIRECTORY:
-                self._strategy.follow(self, observer, command)
-            else:
-                self._connect(observer, command.connection)
+            # The clock is read before the queue is, so a request that was queued
+            # before this time is in the queue when it is checked.
+            now = self._clock()
             if self._commands.empty():
-                return
+                self._fire(now)
+                timeout = self._window.wait_for(now)
+                if timeout is None and not self._connections and self._commands.empty():
+                    return
+            else:
+                # A queued request comes before the time: an event inside an open
+                # window has to find the window, also when the worker is late.
+                timeout = 0.0
+            try:
+                command = self._wait(self._commands, timeout)
+            except Empty:
+                continue
+            self._serve(observer, command)
+
+    def _serve(self, observer: BaseObserver, command: _Command) -> None:
+        """Serve one request."""
+        if command.kind == _CHANGED:
+            # The reports due before this event are sent first, so an event after
+            # the window of an earlier one opens a window of its own.
+            self._fire(command.at)
+            if self.serves(command.connection):
+                self._window.request(command.connection, command.at)
+        elif command.kind == _RELEASE:
+            self._release(observer, command)
+        elif command.kind == _DIRECTORY:
+            self._strategy.follow(self, observer, command)
+        else:
+            self._connect(observer, command.connection)
+
+    def _fire(self, now: float) -> None:
+        """Carry each report that is due at `now` to the owner thread."""
+        for connection in self._window.take_due(now):
+            try:
+                connection.sink.change(connection.watch_path)
+            except Exception:  # noqa: BLE001 - one failed report ends no other watch
+                logger.error(
+                    "failed to report a change of %s",
+                    connection.watch_path,
+                    exc_info=True,
+                )
 
     def _connect(self, observer: BaseObserver, connection: _Connection) -> None:
         """Put one connection on the observer, and report it ready.
@@ -1082,8 +1150,6 @@ class _Runner:
         """End the schedules of one connection and finish its completion."""
         connection = command.connection
         connection.abandoned = True
-        if connection.handler is not None:
-            connection.handler.stop()
         self._end(observer, connection)
         done = command.done
         assert done is not None  # noqa: S101 - a release request carries one
@@ -1095,9 +1161,11 @@ class _Runner:
         A directory no other connection needs comes off the observer, and the
         directories inside it come off with it. Each other connection keeps its
         watch of a directory they share, so the end of one connection never
-        takes the events of another one away.
+        takes the events of another one away. A report of the connection that
+        is still pending is dropped.
         """
         self._connections.discard(connection)
+        self._window.release(connection)
         for directory in list(connection.schedules):
             self._unschedule(observer, directory, connection)
         connection.schedules.clear()
