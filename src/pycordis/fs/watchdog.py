@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from queue import Queue
 from threading import Timer
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from pycordis.deferred import Deferred
 from pycordis.errors import CordisError
@@ -235,23 +235,168 @@ def _watched_directories(
         names[:] = kept
 
 
-def _watches_one_directory(observer: type) -> bool:
-    """Tell whether one schedule of the observer covers one directory only.
+# A strategy decides how the provider puts a watch on one kind of observer. The two
+# kinds differ in what one schedule costs the operating system, so the provider asks
+# the strategy of its observer and holds no flag about the observer.
+class _Strategy:
+    """How the provider schedules the directories of one kind of observer.
 
-    An observer that needs one operating-system watch for each watched directory
-    gives the provider no reason to watch a directory the filter does not keep:
-    the provider reads the directory once and schedules the kept directories one
-    by one. An observer that watches a whole tree with one schedule has to get
-    the whole tree, and the filter stays a rule over the events.
+    A strategy has three operations: `plan` gives the schedules a connection
+    needs, `follows` tells whether the connection needs its directory events
+    followed, and `follow` serves one such event on the worker. It holds no
+    state, so the provider and every runner share one instance.
+
+    Attributes:
+        recursive: Whether one schedule of a watched directory covers the whole
+            tree below it.
+        follow_symlink: The `follow_symlink` option of a schedule. It is true
+            when the observer, not the provider, walks a symbolic link.
+    """
+
+    recursive: ClassVar[bool]
+    follow_symlink: ClassVar[bool]
+
+    def plan(self, connection: "_Connection") -> list[tuple[str, bool]]:
+        """Give the directories one connection has to schedule, and how.
+
+        A directory on the list is scheduled on its own, and no directory the
+        list leaves out is watched at all.
+
+        Args:
+            connection: The connection to make the plan for.
+
+        Returns:
+            One pair for each directory to schedule, in its resolved form, with
+            whether the schedule covers the whole tree below it. A directory the
+            filter does not keep is not on the list.
+        """
+        if connection.file_path is not None or connection.silent:
+            # The directory of a watched file is watched as it is: the watch has to
+            # see a rename that replaces the file, whatever the filter says about
+            # the entries around it. A watch whose filter has no rule reports
+            # nothing, so reading its tree to find what to watch would buy nothing.
+            return [(connection.root, False)]
+        return self._plan_tree(connection)
+
+    def _plan_tree(self, connection: "_Connection") -> list[tuple[str, bool]]:
+        """Give the schedules of a watch of a directory that reports."""
+        raise NotImplementedError
+
+    def follows(self, connection: "_Connection") -> bool:
+        """Tell whether a change of a directory is work for the connection."""
+        raise NotImplementedError
+
+    def follow(
+        self, runner: "_Runner", observer: BaseObserver, command: "_Command"
+    ) -> None:
+        """Follow one change of a directory on the worker thread.
+
+        Args:
+            runner: The runner that serves the request.
+            observer: The observer of the runner.
+            command: The request, with the connection and the directory.
+        """
+        raise NotImplementedError
+
+
+class _TreeStrategy(_Strategy):
+    """The strategy of an observer that watches a whole tree with one schedule.
+
+    The schedule of the watched directory covers the tree, so the filter stays a
+    rule over the events: the observer gives the provider no directory that it
+    can leave out. A new directory is covered already, and the stream of events
+    of a directory that is gone ends by itself, so nothing is followed.
+    """
+
+    recursive = True
+    follow_symlink = True
+
+    def _plan_tree(self, connection: "_Connection") -> list[tuple[str, bool]]:
+        return [(connection.root, True)]
+
+    def follows(self, connection: "_Connection") -> bool:
+        return False
+
+    def follow(
+        self, runner: "_Runner", observer: BaseObserver, command: "_Command"
+    ) -> None:
+        """Do nothing: the schedule of the watched directory covers the tree."""
+
+
+class _DirectoryStrategy(_Strategy):
+    """The strategy of an observer that needs one operating-system watch for each
+    watched directory.
+
+    The provider has no reason to watch a directory that the filter does not
+    keep, so it reads the tree once, schedules the kept directories one by one,
+    and follows the events of directories to keep the schedules to the filter.
+    """
+
+    recursive = False
+    follow_symlink = False
+
+    def _plan_tree(self, connection: "_Connection") -> list[tuple[str, bool]]:
+        return [
+            (directory, self.recursive)
+            for directory in _watched_directories(connection.root, connection.keep)
+        ]
+
+    def follows(self, connection: "_Connection") -> bool:
+        # A watch of a file is served by the schedule of the directory that holds
+        # the file, and the schedule of a watch that reports nothing has no report
+        # to lose, so a change of a directory is no work for either.
+        return connection.file_path is None and not connection.silent
+
+    def follow(
+        self, runner: "_Runner", observer: BaseObserver, command: "_Command"
+    ) -> None:
+        """Follow one change of a directory, and keep the schedules to the plan.
+
+        A directory the watch has to cover goes on the observer, and a directory
+        that has gone out of the watch comes off it. The runner is asked whether
+        the connection is live first, so the change of a connection that has
+        ended is no work: the observer dispatches the events it queued before the
+        end, and a directory of a connection that is gone has no reason to move
+        onto or off the observer.
+        """
+        connection = command.connection
+        if not self.follows(connection) or not runner.serves(connection):
+            return
+        if command.change == _REMOVED:
+            runner.stop_subtree(observer, command.directory)
+            return
+        directory = command.directory
+        if not os.path.isdir(directory):
+            # The directory is gone again, so there is nothing to schedule. The
+            # event of its deletion came before this one or follows it, and that
+            # event has nothing to take off the observer or takes it off.
+            return
+        if directory != connection.root and _keeps(
+            connection.keep, directory, connection.root
+        ):
+            # The directory came to stand where it does as a whole, with the
+            # entries it holds, so the kept directories inside it go on the
+            # observer and no report of a change of a file inside them follows:
+            # a report says that the content of a path changed, and the report
+            # of the change that moved the directory in already covered them.
+            for below in _watched_directories(
+                connection.root, connection.keep, inside=directory
+            ):
+                runner.watch(observer, connection, below, self.recursive)
+
+
+def _select_strategy(observer: type) -> _Strategy:
+    """Select the strategy for an observer class.
 
     A class counts as its nearest known base class, so a subclass of a known
-    observer needs no entry in the tables this function reads.
+    observer needs no entry in the tables this function reads. The function
+    reads the class, so it needs no running observer.
 
     Args:
         observer: The observer class the provider runs.
 
     Returns:
-        Whether the provider schedules one directory at a time.
+        The strategy that schedules the watches of that observer.
 
     Raises:
         CordisError: If no base of `observer` is a `watchdog` observer this
@@ -261,50 +406,15 @@ def _watches_one_directory(observer: type) -> bool:
     for base in observer.__mro__:
         module = base.__module__
         if module in _TREE_OBSERVER_MODULES:
-            return False
+            return _TreeStrategy()
         if module in _PER_DIRECTORY_OBSERVER_MODULES:
-            return True
+            return _DirectoryStrategy()
     known = ", ".join(sorted(_TREE_OBSERVER_MODULES | _PER_DIRECTORY_OBSERVER_MODULES))
     raise CordisError(
         f"unknown watchdog observer {observer.__module__}.{observer.__qualname__}: "
         f"pycordis knows the watch shape of observers from these watchdog modules: "
         f"{known}"
     )
-
-
-def _schedule_plan(
-    connection: "_Connection", directory_watch: bool
-) -> list[tuple[str, bool]]:
-    """Give the directories one connection has to schedule, and how.
-
-    A directory on the list is scheduled on its own, which is what an observer
-    that needs one watch per directory is given, and no directory the list
-    leaves out is watched at all.
-
-    Args:
-        connection: The connection to make the plan for.
-        directory_watch: Whether the observer needs one operating-system watch
-            for each watched directory.
-
-    Returns:
-        One pair for each directory to schedule, in its resolved form, with
-        whether the schedule covers the whole tree below it. A directory the
-        filter does not keep is not on the list.
-    """
-    if connection.file_path is not None or connection.silent:
-        # The directory of a watched file is watched as it is: the watch has to
-        # see a rename that replaces the file, whatever the filter says about
-        # the entries around it. A watch whose filter has no rule reports
-        # nothing, so reading its tree to find what to watch would buy nothing.
-        return [(connection.root, False)]
-    if not directory_watch:
-        # One schedule covers the whole tree, so the filter has no directory it
-        # can keep out of the operating-system watches.
-        return [(connection.root, True)]
-    return [
-        (directory, False)
-        for directory in _watched_directories(connection.root, connection.keep)
-    ]
 
 
 class _Dispatch(FileSystemEventHandler):
@@ -685,7 +795,7 @@ class WatchdogProvider(BaseProvider):
         super().__init__(ctx, ProviderConfig(mount=mount))
         # The observer decides how the provider schedules a directory, so the
         # choice is made once here, before the mount sends the first watch.
-        self._directory_watch = _watches_one_directory(Observer)
+        self._strategy = _select_strategy(Observer)
         self._lock = threading.Lock()
         self._runner: _Runner | None = None
 
@@ -765,17 +875,7 @@ class WatchdogProvider(BaseProvider):
                 a directory has left `path`.
             path: The directory the observer reported.
         """
-        if (
-            not self._directory_watch
-            or connection.file_path is not None
-            or connection.silent
-        ):
-            # One schedule of the observer covers the whole tree of the watch, so
-            # a change of a directory inside it is no work: the tree watch covers
-            # a new directory already, and it takes the stream of events for a
-            # directory that is gone. A watch of a file is served by the schedule
-            # of one directory, and the schedule of a watch that reports nothing
-            # has no report to lose.
+        if not self._strategy.follows(connection):
             return
         directory = os.path.realpath(path)
         with self._lock:
@@ -829,9 +929,7 @@ class WatchdogProvider(BaseProvider):
         """
         runner = self._runner
         if runner is None or runner.dead:
-            runner = self._runner = _Runner(
-                self._lock, self._detach, self._directory_watch
-            )
+            runner = self._runner = _Runner(self._lock, self._detach, self._strategy)
             runner.thread.start()
         runner.submit(command)
 
@@ -856,9 +954,9 @@ class _Runner:
         "_commands",
         "_connections",
         "_detach",
-        "_directory_watch",
         "_lock",
         "_scheduled",
+        "_strategy",
         "dead",
         "thread",
     )
@@ -867,7 +965,7 @@ class _Runner:
         self,
         lock: threading.Lock,
         detach: Callable[["_Runner"], None],
-        directory_watch: bool,
+        strategy: _Strategy,
     ) -> None:
         """Create the thread and the queue; start nothing.
 
@@ -876,13 +974,11 @@ class _Runner:
                 with the queueing of a request.
             detach: Called with the lock held when the runner ends, so the
                 provider starts a new runner for a later request.
-            directory_watch: Whether the observer needs one operating-system
-                watch for each watched directory, so that one schedule covers one
-                directory only.
+            strategy: The strategy of the observer this runner starts.
         """
         self._lock = lock
         self._detach = detach
-        self._directory_watch = directory_watch
+        self._strategy = strategy
         self._commands: Queue[_Command] = Queue()
         # The connections the runner has put on its observer, and therefore the
         # reason it is still alive, and the directories the generation watches,
@@ -945,7 +1041,7 @@ class _Runner:
             if command.kind == _RELEASE:
                 self._release(observer, command)
             elif command.kind == _DIRECTORY:
-                self._follow_directory(observer, command)
+                self._strategy.follow(self, observer, command)
             else:
                 self._connect(observer, command.connection)
             if self._commands.empty():
@@ -968,10 +1064,10 @@ class _Runner:
         """
         if connection.abandoned:
             return
-        plan = _schedule_plan(connection, self._directory_watch)
+        plan = self._strategy.plan(connection)
         try:
             for directory, recursive in plan:
-                self._watch(observer, connection, directory, recursive=recursive)
+                self.watch(observer, connection, directory, recursive)
         except Exception as error:  # noqa: BLE001 - the watch reports the failure
             # The directories of the plan that ran stand on the observer, and a
             # connection that reports a failure is not live, so they come back
@@ -1006,62 +1102,16 @@ class _Runner:
             self._unschedule(observer, directory, connection)
         connection.schedules.clear()
 
-    def _follow_directory(self, observer: BaseObserver, command: _Command) -> None:
-        """Follow one change of a directory, and keep the schedules to the plan.
+    def serves(self, connection: _Connection) -> bool:
+        """Tell whether the connection is on the observer of this runner."""
+        return connection in self._connections
 
-        Only an observer that needs one watch per directory has anything to
-        follow: its schedules cover one directory each, so a directory the watch
-        has to cover has to go on the observer, and a directory that has gone
-        out of the watch has to come off it. A watch of a file is served by the
-        schedule of the directory that holds the file, and a watch whose filter
-        has no rule is served by the schedule of its own directory, so a change
-        of a directory is no work for either.
-
-        The live connections are checked first, so the change of a connection
-        that has ended is no work either: the observer dispatches the events it
-        queued before the end, and a directory of a connection that is gone has
-        no reason to move onto or off the observer.
-
-        Args:
-            observer: The observer of this runner.
-            command: The request, with the connection and the directory.
-        """
-        connection = command.connection
-        if (
-            not self._directory_watch
-            or connection.file_path is not None
-            or connection.silent
-            or connection not in self._connections
-        ):
-            return
-        if command.change == _REMOVED:
-            self._stop_subtree(observer, command.directory)
-            return
-        directory = command.directory
-        if not os.path.isdir(directory):
-            # The directory is gone again, so there is nothing to schedule. The
-            # event of its deletion came before this one or follows it, and that
-            # event has nothing to take off the observer or takes it off.
-            return
-        if directory != connection.root and _keeps(
-            connection.keep, directory, connection.root
-        ):
-            # The directory came to stand where it does as a whole, with the
-            # entries it holds, so the kept directories inside it go on the
-            # observer and no report of a change of a file inside them follows:
-            # a report says that the content of a path changed, and the report
-            # of the change that moved the directory in already covered them.
-            for below in _watched_directories(
-                connection.root, connection.keep, inside=directory
-            ):
-                self._watch(observer, connection, below)
-
-    def _watch(
+    def watch(
         self,
         observer: BaseObserver,
         connection: _Connection,
         directory: str,
-        recursive: bool = False,
+        recursive: bool,
     ) -> None:
         """Put one directory on the observer for one connection.
 
@@ -1088,7 +1138,7 @@ class _Runner:
                     connection.handler,  # type: ignore[arg-type]
                     directory,
                     recursive=recursive,
-                    follow_symlink=not self._directory_watch,
+                    follow_symlink=self._strategy.follow_symlink,
                 )
             )
             self._scheduled[directory] = entry
@@ -1128,7 +1178,7 @@ class _Runner:
             return
         self._drop(observer, directory)
 
-    def _stop_subtree(self, observer: BaseObserver, directory: str) -> None:
+    def stop_subtree(self, observer: BaseObserver, directory: str) -> None:
         """Take a directory that left its path off the observer, with its subtree.
 
         A directory that is deleted, or that moves out of the kept part of the

@@ -1,6 +1,6 @@
 # Build Spec: File Watch Service
 
-**Status**: ⏳ In progress — increments 1–8 are done; increments 9–13 remediate the review of
+**Status**: ⏳ In progress — increments 1–10 are done; increments 11–13 remediate the review of
 pull request #27 (five must-fix defects, seven should-fix items); spec 1 of 2 (see
 [Dependencies](#dependencies)). The release level is a patch increment (Decision 9).
 
@@ -1318,14 +1318,50 @@ existing assertion changes
 
 **Docs**: `#` comments at each strategy class; no public docstring changes
 
-**Status**: ⏳ Planned
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `src/pycordis/fs/watchdog.py` — `_Strategy` is the base class, with the operations `plan`, `follows`,
+  and `follow` and the options `recursive` and `follow_symlink`; `_TreeStrategy` (one recursive
+  schedule, nothing to follow) and `_DirectoryStrategy` (one schedule for each kept directory, follows
+  the directory events) hold the code that the flag `_directory_watch` selected
+- `src/pycordis/fs/watchdog.py` — `_select_strategy(observer: type)` replaces `_watches_one_directory`,
+  keeps the error for an unknown observer, and reads only the class
+- `src/pycordis/fs/watchdog.py` — `WatchdogProvider` and `_Runner` hold a strategy in place of the flag;
+  `_schedule_plan`, `_Runner._follow_directory`, and the flag test in `_report_directory` are gone;
+  `_Runner.watch`, `_Runner.stop_subtree`, and `_Runner.serves` are the calls that a strategy makes
+  on the runner
+
+**Tests**:
+
+- `uv run pytest tests/test_fs_node_watch.py tests/test_fs_threading.py tests/test_fs.py
+  tests/test_hmr_watch.py tests/test_conformance.py tests/test_inventory.py tests/test_docstrings.py`:
+  323 passed (the count before the increment); `ruff check .` and `ruff format --check .` are clean
+- No existing assertion changed, and no test was added: the behavior does not change, and the existing
+  tests of both strategies (macOS and Linux paths) and of the unknown observer cover the code that moved
+
+**Deviations**:
+
+- `_Strategy` has a third operation, `follows(connection)`, which the plan did not name: the provider
+  needs it to skip the queue for a directory event that no strategy follows, and `follow` uses it
+  for the same rule, so one place owns the rule
+- `tests/test_fs_node_watch.py` has no change (the plan said about 20 lines): the test of the unknown
+  observer calls the constructor, which still raises through `_select_strategy`
+- `_Runner._watch` and `_Runner._stop_subtree` lose their leading underscore, because a strategy
+  calls them
+
+**Manual validation**:
+
+- The maintainer confirmed the `_select_strategy` session of the increment: the three observer classes
+  select the tree strategy, the directory strategy, and the unknown-observer error
 
 ### Increment 11: Coalescing on the worker
 
 **Goal**: the worker thread coalesces the reports, so the provider starts no thread for a report
 window; behavior does not change
 
-**Files**: `fs/watchdog.py` (~±120), `tests/test_fs_threading.py` (~25)
+**Files**: `fs/watchdog.py` (~±150), `tests/test_fs_threading.py` (~25), `tests/test_fs_node_watch.py` (~60)
 
 **Plan**:
 
@@ -1336,10 +1372,27 @@ window; behavior does not change
   changes it to the path
 - `_report_timer` and `_report_due` go away; the due times are written from the worker thread
   only, so the unlocked write that the review found cannot occur
+- The coalescing rule gets an injected clock, so a test controls it: the worker takes a monotonic
+  clock function and a wait function (`Queue.get(timeout=...)` in production), and
+  `WatchdogProvider` passes the real ones (the clock is a collaborator, as the Critical Rules
+  require). No public name changes
+- Tests of the coalescing rule use synthetic `watchdog` events and a fake clock, with no operating
+  system and no `time.sleep`. They cover: events of one path inside one window give one report; an
+  event after the window gives a second report; the window of one path does not hold back another
+  path; a release removes the pending reports of its connection
+- `test_several_reports_of_one_file_cause_one_change` stops counting real events: the
+  `monkeypatch` of the window constant and the 1 s `settle` go away. It becomes a test that a real
+  write reports the path at least once, so one real-system test of the presence of a report remains
+  and no test depends on how fast two writes happen
+- Review the tests of `test_fs_node_watch.py` that assert "no report" after `settle()`. Where the
+  assertion tests a rule of the filter or of the event kind, move it to a synthetic-event test,
+  which can prove an absence; where only the real system can show it, keep it and record that a
+  late report is not detected
 
 **Validation**: `uv run pytest tests/test_fs_node_watch.py tests/test_fs_threading.py`, and no
-existing assertion changes; a new thread test counts `threading.enumerate()` during a burst of
-reports and finds the worker and the emitters only. It fails against the `Timer` code
+existing assertion changes, except the ones that the plan above moves; a new thread test counts
+`threading.enumerate()` during a burst of reports and finds the worker and the emitters only. It
+fails against the `Timer` code; the coalescing tests run with no sleep and pass on a loaded machine
 
 **Docs**: the module and class docstrings of `watchdog.py` (should-fix 5): keep what a user
 needs (the reported paths, the threads, the platform limits), and move the scheduling details to

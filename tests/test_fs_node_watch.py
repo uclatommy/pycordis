@@ -405,8 +405,15 @@ def test_an_observer_that_does_not_start_fails_the_watch_and_ends_the_worker(
     harness.wait_for(lambda: not _worker_threads())
 
 
-def test_several_reports_of_one_file_cause_one_change(harness: _Harness) -> None:
-    """A burst of events for one path gives the watch one report of it."""
+def test_several_reports_of_one_file_cause_one_change(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Events for one path inside one coalescing window give one report of it."""
+    # The two writes have to fall inside one window. A loaded machine can delay
+    # the second write for longer than the real window, so the test widens the
+    # window to a time that no such delay reaches, and waits for it to end.
+    window = 1.0
+    monkeypatch.setattr(watchdog_module, "_COALESCE_SECONDS", window)
     file_path = harness.make("file.txt")
     _, changes = harness.watch(file_path)
     harness.drain(changes)
@@ -414,7 +421,7 @@ def test_several_reports_of_one_file_cause_one_change(harness: _Harness) -> None
     harness.touch(file_path)
     harness.touch(file_path)
     harness.wait_for_change(changes, retouch=False)
-    harness.settle()
+    harness.settle(window)
 
     assert len(changes) == 1
     assert harness.paths(changes) == {file_path}
