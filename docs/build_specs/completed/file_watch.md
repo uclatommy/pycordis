@@ -1,8 +1,8 @@
 # Build Spec: File Watch Service
 
-**Status**: ⏳ In progress — increments 1–13 are done except the CI jobs of the pull request; increments 11–13
-remediate the review of pull request #27 (five must-fix defects, seven should-fix items); spec 1 of 2 (see
-[Dependencies](#dependencies)). The release level is a patch increment (Decision 9).
+**Status**: ✅ Completed — all 13 increments done, and the CI jobs of pull request #27 pass; increments 11–13
+remediate the review of the pull request; spec 1 of 2 (see [Dependencies](#dependencies)). The release level is a
+patch increment (Decision 9).
 
 **Reference**: [#24 Add a file-watch service with the model of `@cordisjs/fs`](https://github.com/uclatommy/pycordis/issues/24)
 
@@ -488,7 +488,7 @@ change.
 - **Optional**: `watchdog`, through the extra `pycordis2[watchdog]`. Reason: native file events
   on Linux, macOS, and Windows, with no platform code in pycordis. The maintainer approved it in
   Critical Rule 2. The `dev` group also installs it.
-- **Spec 2 of 2**: the [Hmr Import Thread](hmr_import_thread.md) spec changes
+- **Spec 2 of 2**: the [Hmr Import Thread](../hmr_import_thread.md) spec changes
   `Hmr._apply`, and this spec does not touch it. The two specs can merge in either order. This
   spec goes first because the issue that asks for it has the higher priority. With
   `run_imports`, owner steps run during a transaction, so `change` events arrive while a flush
@@ -869,8 +869,7 @@ macOS; then the spec moves to `completed/`
 **Docs**: the `HmrConfig.scope` docstring; the two rows; the ledger notes; the nav, through
 `gen_ref_pages.py`
 
-**Status**: ✅ Completed, except the CI jobs of the pull request and the reply to the reviewer (the
-maintainer runs the first; the reply is in the chat)
+**Status**: ✅ Completed
 
 **Changed**:
 
