@@ -622,16 +622,20 @@ def test_a_file_that_the_walk_and_an_event_both_name_in_one_window_reports_once(
 
 
 @pytest.mark.divergence("fs-watchdog")
+@pytest.mark.parametrize("rig", ["directory", "tree"], indirect=True)
 def test_the_walk_of_an_arriving_directory_follows_each_link_once(rig: _Rig) -> None:
-    """A file below a symbolic link to a directory reports through the first link
-    that reaches the directory, in sorted order. A second link to the same
-    directory, and a link to the arriving directory itself, add no report, and the
-    target goes on the observer once."""
+    """On an observer that needs one watch for each directory, a file below a
+    symbolic link to a directory reports through the first link that reaches the
+    directory, in sorted order. A second link to the same directory, and a link to
+    the arriving directory itself, add no report, and the target goes on the
+    observer once. An observer that watches a whole tree does not watch a link
+    target, so the walk follows no link and reports no file below one."""
     Path(rig.path("target")).mkdir()
     Path(rig.path("target/t.txt")).write_text("t", encoding="utf-8")
     Path(rig.path("watch")).mkdir()
     sink, handler, _ = rig.watch(rig.path("watch"))
     Path(rig.path("watch/new")).mkdir()
+    Path(rig.path("watch/new/n.txt")).write_text("n", encoding="utf-8")
     for link, target in [
         ("a_link", "target"),
         ("b_link", "target"),
@@ -644,8 +648,11 @@ def test_the_walk_of_an_arriving_directory_follows_each_link_once(rig: _Rig) -> 
     rig.serve()
     rig.advance(WINDOW * 10)
 
-    assert sink.changes == [rig.path("watch/new/a_link/t.txt")]
-    assert rig.scheduled[before:] == [rig.path("watch/new"), rig.path("target")]
+    linked = [] if rig.tree else [rig.path("watch/new/a_link/t.txt")]
+    assert sorted(sink.changes) == sorted([rig.path("watch/new/n.txt"), *linked])
+    assert rig.scheduled[before:] == (
+        [] if rig.tree else [rig.path("watch/new"), rig.path("target")]
+    )
 
 
 def test_a_directory_that_arrives_outside_the_watch_reports_nothing(rig: _Rig) -> None:

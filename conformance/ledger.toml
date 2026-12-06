@@ -5993,7 +5993,7 @@ note = "The removal of the file is a change, so the watch reports the path it ho
 status = "adapted"
 hash = "93c485faeee718753afb6e1a3e6df654e117250a9302ef534f5f77b33e3f55d2"
 divergence = "fs-watchdog"
-note = "On an observer that needs one operating-system watch for each directory, the provider follows a link to a directory and reports a changed file inside its target through the link. An observer that watches a whole tree reports what the operating system reports for that tree, which has no change inside a link target outside it. Test: `test_a_symlink_inside_the_tree_schedules_its_target_once` in tests/test_fs_node_watch.py."
+note = "On an observer that needs one operating-system watch for each directory, the provider follows a link to a directory and reports a changed file inside its target through the link. An observer that watches a whole tree reports what the operating system reports for that tree, which has no change inside a link target outside it, and the provider follows no link in its read of a directory that arrives. Tests: `test_a_symlink_inside_the_tree_schedules_its_target_once` in tests/test_fs_node_watch.py, and `test_the_walk_of_an_arriving_directory_follows_each_link_once` in tests/test_fs_watchdog_events.py."
 
 [items."fs/index.spec.ts::Fs::file::reads the content of a stream in several forms"]
 status = "diverged"
