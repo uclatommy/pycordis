@@ -353,11 +353,10 @@ class _Strategy(ABC):
         walked: each file below it that the filter keeps is reported, and on an
         observer that schedules each directory, each directory below it that the
         filter keeps goes on the observer, before the walk lists the files of
-        that directory. The runner is asked whether the connection is live
-        first, so the change of a connection that has ended is no work: the
-        observer dispatches the events it queued before the end, and a
-        directory of a connection that is gone has no reason to move onto or
-        off the observer, and its files no report.
+        that directory. The observer dispatches the events it queued before the
+        end of a connection. A connection that has ended holds no schedule, so
+        the entry of a directory below it is `None` and its files have no
+        report.
 
         Args:
             runner: The runner that serves the request.
@@ -365,9 +364,7 @@ class _Strategy(ABC):
             command: The request, with the connection and the directory.
         """
         connection = command.connection
-        if not self.follows(connection, command.change) or not runner.serves(
-            connection
-        ):
+        if not self.follows(connection, command.change):
             return
         directory = command.path
         if command.change == _REMOVED:
@@ -722,17 +719,18 @@ class _Connection:
     abandoned: bool = False
 
     def entry_of(self, path: str) -> str | None:
-        """Give the entry of the file at `path`, or `None` when the watch has no
-        schedule above it.
+        """Give the entry of the file or directory at `path`, or `None` when the
+        watch has no schedule above it.
 
-        The entry is the path of the file below the watched directory, in the
-        form of a filter pattern, through the path by which the watch reached
-        the directory that holds the file. A directory that a symbolic link
-        leads to has the entry of the link, so a file inside its target has an
-        entry below the link.
+        The entry is the path below the watched directory, in the form of a
+        filter pattern, through the path by which the watch reached the
+        directory that holds `path`. A directory that a symbolic link leads to
+        has the entry of the link, so a file inside its target has an entry
+        below the link.
 
         Args:
-            path: The path of a file, in the resolved form an observer names.
+            path: The path of a file or directory, in the resolved form an
+                observer names.
         """
         names = [os.path.basename(path)]
         directory = os.path.dirname(path)
