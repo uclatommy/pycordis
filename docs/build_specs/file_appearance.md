@@ -1,6 +1,6 @@
 # Build Spec: Report a File That Appears
 
-**Status**: 🚧 In progress. The scope changed to include the files that a directory brings into the watch or takes out of it (Decision 2). The maintainer approved Decisions 1 to 6. Increments 1 and 2 are done, and Increment 3 is next.
+**Status**: 🚧 In progress. The scope changed to include the files that a directory brings into the watch or takes out of it (Decision 2). The maintainer approved Decisions 1 to 6. Increments 1 to 3 are done, and Increment 4 (close-out) is next.
 
 **Reference**: [#30 `pycordis.fs` (`WatchdogProvider`): a new file is often not reported, and a file moved in from outside the watch never is](https://github.com/uclatommy/pycordis/issues/30)
 
@@ -539,7 +539,30 @@ cost of repeated walks), `_Strategy`, `_TreeStrategy`, `_notify`, `_DirectoryStr
 and walk docstrings; the removal of the limit sentences; the user guide provider section; the
 `fs-watchdog` row; the ledger note
 
-**Status**: ⏳ Not started
+**Status**: ✅ Completed
+
+**Changed**:
+- `fs/watchdog.py`: `_watched_tree` (the renamed `_watched_directories`) gives the kept files below each directory on request, after the directories of the same listing, and `_keeps` takes the type of the path; `_Strategy.follows(connection, change)` and `_Strategy.follow` hold the one rule for both strategies: an arrival is work on every observer, a departure only on an observer with one schedule for each directory; `_Strategy.follow` finds the entry with `_Connection.entry_of`, walks the arriving directory, schedules each walked directory when the strategy is not recursive, and hands the files to `_Runner.report`; `_Runner.report` requests each file through the report window with the clock of the provider; `_report` uses `_keeps`; `_TreeStrategy` has no `follow` of its own and `_DirectoryStrategy` has only its plan; the `_Dispatch`, `dispatch`, `_Strategy`, `_TreeStrategy`, `_DIRECTORY_CHANGES`, and `WatchdogProvider` text state the arrival rule and its cost
+- `fs/_service.py`: the `FsProvider.watch` docstring states that a file that a directory brings in, or that is written in a new directory, is a file that appears
+- `docs/user_guide.md`: the `watch.on("change", ...)` bullet and the report rules of "The watchdog provider"
+- `docs/architecture.md`: the report sentence and the reason of the `fs-watchdog` row (the final text of Appendix A)
+- `conformance/ledger.toml`: the note of `fs-node/src/watcher.ts:watchPath` states that a directory that arrives is read and its kept files report
+
+**Tests**:
+- `tests/test_fs_watchdog_events.py`: `test_a_directory_made_after_the_schedule_reports_its_files_when_the_filter_keeps_it` became `test_a_directory_that_arrives_reports_the_kept_files_below_it` (18 cases: 3 events, 3 trees, and the observer shape, a schedule for each directory or one schedule for a tree; `divergence("fs-watchdog")`; asserts the reports and the scheduled directories, with a file that the filter keeps out); the departure test also runs on the tree shape; new `test_a_file_that_the_walk_and_an_event_both_name_in_one_window_reports_once`, `test_the_walk_of_an_arriving_directory_follows_each_link_once`, and `test_a_directory_that_arrives_outside_the_watch_reports_nothing`; `test_the_end_of_a_watch_removes_its_pending_report`, `test_an_empty_filter_reports_no_change`, and the watched-file test also dispatch an arriving directory that holds a file; the rig records the paths that it schedules, can stand in for a tree observer, and has `serve`
+- `tests/test_fs_node_watch.py`: `test_a_file_that_appears_in_a_watched_directory_is_reported` has the cases `directory-moved-in` and `written-after-mkdir`; `test_a_directory_that_leaves_a_watched_directory_reports_its_path` also asserts the file at the new path of a renamed directory
+- Against the code before the change, 10 handler cases and 5 real-observer cases fail. The cases that expect no report, the one-window test, and the outside-the-watch test pass both ways, as they should. A mutation test (the tree strategy schedules a walked directory, the walk keeps every file, the entry guard is removed) fails the tests of each rule
+- The validation command passes (382 passed): `test_fs_watchdog_events.py`, `test_fs_node_watch.py`, `test_fs.py`, `test_hmr_watch.py`, `test_hmr_reconcile.py`, `test_conformance.py`, `test_docstrings.py`; `ruff check .` and `ruff format --check .` are clean
+- The full suite passes (1694 passed). The check for unmarked slow tests stays for the close-out increment
+
+**Deviations**:
+- `_Strategy.follows` takes the change as a second argument, so a tree observer does not queue a departure that it ignores
+- A directory whose parent directory is not on the observer now has an entry through `_Connection.entry_of`, so a nested directory that is made in one step goes on a per-directory observer too (before, only a directory whose parent stood on the observer did)
+- The `runner.serves` guard in `_Strategy.follow` is redundant for an arrival: `_Runner._end` clears the schedules of an ended connection, so `entry_of` finds no entry. The guard comes from before this increment and stays; Increment 4 decides in its vestigial analysis whether it goes
+- The handler test calls `rig.serve()` before it moves the clock: the worker reads the clock for the walk, and the dispatch thread reads it for an event
+
+**Manual validation**:
+- A script on macOS, with the native observer and with the polling observer, watched a directory: a directory with two files moved in with `os.replace` reported both files, and a file written directly after the `mkdir` of its directory reported. Both runs gave `['late/c.txt', 'pkg/a.txt', 'pkg/b.txt']`
 
 ### Increment 4: Close-out
 

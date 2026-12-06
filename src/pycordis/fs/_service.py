@@ -53,12 +53,13 @@ class FsProvider(Protocol):
         below the directory. A change of only the attributes of a file is not
         a change, and neither is a change of a directory that stays. A file
         that a directory brings into the location, by a move or a rename of
-        the directory, is not reported. A watch of a file reports only its
-        own path. The provider applies the filter of `options` to the files
-        and directories below a watched directory, and never to the location.
-        It reports nothing after the disposer runs. When this method raises,
-        or returns a value that is not callable, the service closes the sink
-        of the call and does not connect the provider.
+        the directory, or that is written in a directory that has just been
+        made, is a file that appears: a `change` names the file. A watch of a
+        file reports only its own path. The provider applies the filter of
+        `options` to the files and directories below a watched directory, and
+        never to the location. It reports nothing after the disposer runs.
+        When this method raises, or returns a value that is not callable, the
+        service closes the sink of the call and does not connect the provider.
 
         Args:
             sink: The event entry point of this connection. It is closed

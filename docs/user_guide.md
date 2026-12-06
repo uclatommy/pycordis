@@ -448,8 +448,8 @@ A watch resolves its path (an absolute `str` or `os.PathLike`; a relative path r
 prefix, and starts the provider watch. It gives a `Watcher`:
 
 - `watch.on("change", listener)` — after each modification, replacement, deletion, or
-  appearance of a watched file. A file that appears is a file that is made at the path or
-  moved there from outside the watch. A directory that leaves a watched directory also
+  appearance of a watched file. A file that appears is a file that is made at the path,
+  moved there from outside the watch, or brought in by a directory that moves in. A directory that leaves a watched directory also
   gives a `change` that names the directory. A listener reads it as a change of each path
   at or below the directory. The listener takes the path.
 - `watch.on("ready", listener)` — once, after the provider finished its initial scan. A
@@ -514,10 +514,15 @@ gone when the observer reports the event. A listener reads that change as a chan
 path at or below the directory. The provider reports the directory when the filter keeps
 it, so a kept directory with no kept file below it also reports its path, and a directory
 that is deleted with its files reports its own path in addition to each file. On Windows,
-the filter tests a removed directory as a file. A new directory, a directory that only
-changes, and the watched directory itself report nothing. A file that a directory brings
-into the watch reports nothing, and neither does a file that is written in a new directory
-before the provider schedules the directory. A rename gives one report for each side that
+the filter tests a removed directory as a file. A directory that only changes, and the
+watched directory itself, report nothing. A directory that arrives, by a
+creation, a move in from outside the watch, or a rename inside it, reports each file below it
+that the filter keeps, because the observer names the directory and not its files. The
+provider reads the kept part of the directory to find them, so a file that is written in a
+new directory before the provider schedules the directory also reports, and a new directory
+with no kept file reports nothing. A tree that arrives directory by directory, as an archive
+is extracted, starts one read for each directory that the observer names, so a file can
+report more than once. A rename gives one report for each side that
 the watch holds: the file that went away and the file that took its place. A watch path that goes through a symbolic link reports paths through
 the same link. On an observer that needs one operating-system watch for each directory
 (inotify, kqueue, polling), a symbolic link to a directory is followed, and a change of a

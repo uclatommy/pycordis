@@ -5769,7 +5769,7 @@ status = "adapted"
 target = "pycordis.fs.watchdog._Dispatch"
 hash = "662919c1a66eb2930eea676ce523da4d46badd642dceef3e177dff74ab69acea"
 divergence = "fs-watchdog"
-note = "The provider selects the events of a file that are changes: a modification, a creation, a deletion, and each side of a move, so a file that appears reports. A directory that leaves the watch, by a deletion or as the source of a move, reports its own path. For the path of one changed file or directory it decides whether the watch holds it and whether the filter keeps it, and reports the path in the form of the watch path. Every other event of a directory reports nothing."
+note = "The provider selects the events of a file that are changes: a modification, a creation, a deletion, and each side of a move, so a file that appears reports. A directory that leaves the watch, by a deletion or as the source of a move, reports its own path, and a directory that arrives is read by the worker, which reports each file below it that the filter keeps. For the path of one changed file or directory it decides whether the watch holds it and whether the filter keeps it, and reports the path in the form of the watch path. Every other event of a directory reports nothing."
 
 [items."fs-node/tests/file.spec.ts:<rest>"]
 status = "pending"

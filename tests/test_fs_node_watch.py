@@ -304,26 +304,47 @@ def test_a_change_of_a_directory_entry_reports_the_changed_file(
 
 @pytest.mark.divergence("fs-watchdog")
 @pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
-@pytest.mark.parametrize("arrival", ["written", "moved-in"])
+@pytest.mark.parametrize(
+    "arrival", ["written", "moved-in", "directory-moved-in", "written-after-mkdir"]
+)
 def test_a_file_that_appears_in_a_watched_directory_is_reported(
     harness: _Harness, arrival: str
 ) -> None:
-    """A new file is a change, whether one call writes it at its path or a move
-    brings it in from a directory outside the watch. The wait does not write the
-    file again, so the report is the report of the appearance."""
+    """A new file is a change, whether one call writes it at its path, a move brings
+    it in from a directory outside the watch, a directory that holds it moves in,
+    or it is written in a directory directly after the directory is made. The
+    observer names a directory and not the files of the directory, so the report of
+    those files comes from the read of the directory. The wait does not write a
+    file again, so each report is the report of the appearance."""
     _, changes = harness.watch(harness.dir)
-    appeared = harness.dir / "appeared.txt"
+    outside = harness.root_dir / "outside"
+    outside.mkdir()
 
     if arrival == "written":
-        appeared.write_text("a", encoding="utf-8")
-    else:
-        outside = harness.root_dir / "outside"
-        outside.mkdir()
+        expected = {harness.dir / "appeared.txt"}
+        (harness.dir / "appeared.txt").write_text("a", encoding="utf-8")
+    elif arrival == "moved-in":
+        expected = {harness.dir / "appeared.txt"}
         (outside / "appeared.txt").write_text("a", encoding="utf-8")
-        os.replace(outside / "appeared.txt", appeared)
-    harness.wait_for_change(changes, retouch=False)
+        os.replace(outside / "appeared.txt", harness.dir / "appeared.txt")
+    elif arrival == "directory-moved-in":
+        expected = {
+            harness.dir / "pkg" / "a.txt",
+            harness.dir / "pkg" / "deep" / "b.txt",
+        }
+        (outside / "pkg" / "deep").mkdir(parents=True)
+        (outside / "pkg" / "a.txt").write_text("a", encoding="utf-8")
+        (outside / "pkg" / "deep" / "b.txt").write_text("b", encoding="utf-8")
+        os.replace(outside / "pkg", harness.dir / "pkg")
+    else:
+        expected = {harness.dir / "pkg" / "a.txt"}
+        (harness.dir / "pkg").mkdir()
+        (harness.dir / "pkg" / "a.txt").write_text("a", encoding="utf-8")
+    names = {os.fspath(path) for path in expected}
+    harness.wait_for(lambda: names <= harness.paths(changes))
+    harness.settle()
 
-    assert harness.paths(changes) == {os.fspath(appeared)}
+    assert harness.paths(changes) == names
 
 
 @pytest.mark.divergence("fs-watchdog")
@@ -334,22 +355,26 @@ def test_a_directory_that_leaves_a_watched_directory_reports_its_path(
 ) -> None:
     """A directory that moves out of the watch, or is renamed inside it, is a change
     of the path it left. Its files are gone when the observer reports the event, so
-    the report names the directory. The wait does not write a file again."""
+    the report names the directory. A directory that is renamed inside the watch
+    arrives at its new path, so its files report there. The wait does not write a
+    file again."""
     leaving = harness.dir / "pkg"
     harness.make("pkg/a.txt")
     _, changes = harness.watch(harness.dir)
     harness.drain(changes)
 
+    expected = {os.fspath(leaving)}
     if departure == "moved-out":
         outside = harness.root_dir / "outside"
         outside.mkdir()
         os.replace(leaving, outside / "pkg")
     else:
         os.replace(leaving, harness.dir / "renamed")
-    harness.wait_for_change(changes, retouch=False)
+        expected.add(os.fspath(harness.dir / "renamed" / "a.txt"))
+    harness.wait_for(lambda: expected <= harness.paths(changes))
     harness.settle()
 
-    assert os.fspath(leaving) in harness.paths(changes)
+    assert expected <= harness.paths(changes)
 
 
 @pytest.mark.upstream(
