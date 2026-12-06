@@ -447,8 +447,12 @@ A watch resolves its path (an absolute `str` or `os.PathLike`; a relative path r
 `FsError` with the code `InvalidPath`), routes it to the mount with the longest containing
 prefix, and starts the provider watch. It gives a `Watcher`:
 
-- `watch.on("change", listener)` — after each modification, replacement, or deletion of a
-  watched file. The listener takes the path.
+- `watch.on("change", listener)` — after each modification, replacement, deletion, or
+  appearance of a watched file. A file that appears is a file that is made at the path,
+  moved there from outside the watch, or brought in by a directory that moves in. A
+  directory that leaves a watched directory also gives a `change` that names the
+  directory. A listener reads it as a change of each path at or below the directory. The
+  listener takes the path.
 - `watch.on("ready", listener)` — once, after the provider finished its initial scan. A
   `ready` listener that joins later runs in a later scheduler step.
 - `watch.on("error", listener)` — on a failed listen, or on the error of a `change` or
@@ -502,16 +506,38 @@ watch.dispose()  # end the watch; the provider thread ends when the last watch e
 
 The provider reports the path of the file that changed. A watch of a directory reports the
 path of the changed file below it, written with the watch path as its prefix. A watch of a
-file reports that file, and a rename that replaces the file reports the same file. A
-change of a directory is not a change of a file, so a new, moved, or deleted directory
-reports nothing; the files below a new directory report on their first write. A rename
+file reports that file, and a rename that replaces the file reports the same file. A rename
 gives one report for each side that the watch holds: the file that went away and the file
-that took its place. A watch path that goes through a symbolic link reports paths through
-the same link. On an observer that needs one operating-system watch for each directory
-(inotify, kqueue, polling), a symbolic link to a directory is followed, and a change of a
-file inside its target reports the path through the link. An observer that watches a whole
-tree (macOS and Windows) reports what the operating system reports for that tree, and the
-operating system does not report a change inside a link target that stands outside it.
+that took its place. A file that appears at the path of a watch is a change, also when it
+is moved in from outside the watch. A change of only the attributes of a file (its mode or
+its times) is not a change.
+
+A directory that leaves the watch, by a deletion, a move out of the watched tree, or a
+rename inside it, is one change that names the directory, because its files are gone when
+the observer reports the event. A listener reads that change as a change of each path at or
+below the directory. The provider reports the directory when the filter keeps it, so a kept
+directory with no kept file below it also reports its path, and a directory that is deleted
+with its files reports its own path in addition to each file. On Windows, the filter tests
+a removed directory as a file, so a filter that keeps the directory only by its rule for
+directories does not report it there. A directory that only changes, and the watched
+directory itself, report nothing.
+
+A directory that arrives, by a creation, a move in from outside the watch, or a rename
+inside it, reports each file below it that the filter keeps, because the observer names the
+directory and not its files. The provider reads the kept part of the directory to find
+them, so a file that is written in a new directory before the provider schedules the
+directory also reports, and a new directory with no kept file reports nothing. A tree that
+arrives directory by directory, as an archive is extracted, starts one read for each
+directory that the observer names, so a file can report more than once.
+
+A watch path that goes through a symbolic link reports paths through the same link. On an
+observer that needs one operating-system watch for each directory (inotify, kqueue,
+polling), a symbolic link to a directory is followed, and a change of a file inside its
+target reports the path through the link. An observer that watches a whole tree (macOS and
+Windows) reports what the operating system reports for that tree, and the operating system
+does not report a change inside a link target that stands outside it. On such an observer,
+the provider follows no link either, so a directory that arrives reports no file below a
+symbolic link that it holds.
 
 `filter` decides which events of a directory watch reach the watch, and the provider
 applies it to every watch of its own connection: two watches of one directory with

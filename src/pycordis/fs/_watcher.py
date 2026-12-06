@@ -74,14 +74,15 @@ class WatchSink:
     def change(self, path: str | os.PathLike[str]) -> None:
         """Report a changed file at or below the watched location.
 
-        A change is a modification, a replacement, or a deletion of a file. A
-        change of a directory is not a change. A move gives one call for each
-        side that the watch holds.
+        A change of a file is its modification, its replacement, its deletion,
+        or its appearance. A directory that left the watch is also a change, of
+        the directory. A move gives one call for each side that the watch holds.
 
         Args:
-            path: The absolute path of the changed file, with the watched
-                location as its prefix, in the form that `Hmr.reconcile` and
-                the other path consumers take.
+            path: The absolute path of the changed file, or of the directory
+                that left the watch, with the watched location as its prefix,
+                in the form that `Hmr.reconcile` and the other path consumers
+                take. A directory path is a change of each path at or below it.
         """
         self._submit(("change", os.fspath(path)))
 
