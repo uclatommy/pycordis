@@ -1,4 +1,11 @@
-"""Events.
+"""Events: how plugins react to each other without holding references to each other.
+
+Plugins often need to know what other plugins do: a document was saved, a user logged
+in, a service appeared. A direct call does not work well, because the plugin that acts
+does not know which plugins care, and those plugins come and go. An event decouples
+them: one plugin dispatches a named event, and every plugin that listens to that name
+gets it. pycordis also uses events to report its own lifecycle (the `internal/` names),
+so a host can watch plugins load and services change.
 
 Plugins and services talk to each other through named events. A listener belongs to
 the fiber of the context that registers it, so the fiber removes the listener when it
@@ -97,6 +104,11 @@ def is_bailed(value: object) -> bool:
 class EventOptions:
     """How a listener joins the list of listeners of an event.
 
+    The order of listeners matters for the dispatch modes that stop early or chain
+    (`serial`, `bail`, `waterfall`), and a dispatch can limit its listeners to one
+    part of the program with a filter. Pass these options to `Context.on` when a
+    listener must run first, or must run regardless of the filter.
+
     Attributes:
         prepend: Put the listener before the existing listeners, not after them.
         is_global: Call the listener also when the filter of a dispatch rejects the
@@ -110,6 +122,10 @@ class EventOptions:
 @dataclass(eq=False, slots=True)
 class Hook:
     """One registered listener.
+
+    The record that `EventsService` keeps for each listener: the function, and the
+    context that registered it, which a dispatch filter checks. A listener does not
+    see it; it matters only to code that reads the internals of the service.
 
     Attributes:
         ctx: The context that registered the listener.
@@ -141,6 +157,11 @@ async def _settled(value: object) -> object:
 
 class EventsService:
     """Stores the listeners of a root context and dispatches events to them.
+
+    Each root context has one `EventsService`, as `Context.events`. It keeps every
+    listener of the program in one place, so a dispatch from any plugin reaches every
+    plugin that listens, and so the listeners of a plugin go away with its fiber. A
+    component does not call it directly.
 
     Use the methods of `Context` to register and dispatch. A dispatch gets a snapshot of
     the listeners when it starts: a listener that another listener adds during the

@@ -130,6 +130,10 @@ class _Hook:
 class Watcher:
     """A watch on one path, which ends with the fiber that started it.
 
+    This is the object that a plugin holds for one watch: it adds listeners for
+    `change`, `ready`, and `error` to it. The watch stays valid when the provider
+    behind it changes, so the plugin does not need to watch the mounts itself.
+
     `FsService.watch` creates the watch and registers it as an effect of the
     calling fiber, so the watch ends, and the provider stops serving it, when
     the fiber unloads or when `dispose` runs. A new provider serves the watch

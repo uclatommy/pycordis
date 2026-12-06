@@ -48,6 +48,10 @@ type Changes = Callable[
 type ImportRunner = Callable[[Callable[[], None]], Deferred[None] | None]
 """A function that runs the import job of a transaction, on any thread.
 
+The import of many changed modules can take long enough to freeze a frame of the host.
+A runner lets the host move that import to another thread, while the rest of the
+reload stays on the owner thread.
+
 `Hmr` calls it with the job, a function that imports the new modules and takes no
 argument. The runner runs the job, and returns `None` when it ran the job before it
 returned. Otherwise it returns a `Deferred` that completes after the job has returned or
@@ -353,6 +357,14 @@ class _Watch:
 
 class Hmr(Service):
     """The service that reloads changed modules and moves component fibers.
+
+    Without it, a change to the code of a plugin needs a restart of the host, and
+    the restart loses the state of the host and of every other plugin.
+    `importlib.reload` alone does not help: it runs the module again, but the fibers
+    that already run keep the old functions and classes, and other modules keep
+    references to the old module. `Hmr` imports every affected module again, and
+    moves each live fiber to the new component. The fiber reverts the effects of the
+    old code first, so the old code leaves nothing behind.
 
     A development tool or an interactive host that knows which files changed calls
     `reconcile`. The service finds the loaded modules that the change affects, imports

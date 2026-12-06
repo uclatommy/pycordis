@@ -5,27 +5,61 @@ Composability* (arXiv `2608.25512`). This page gives the formal objects of the p
 pycordis names that implement them. Each section ends with links to the generated pages that
 hold the full contract.
 
-The public API is the set of names that `pycordis/__init__.py` exports. Other modules are
-importable, but they can change in any release. The pages in this section are generated from
-the source docstrings by `scripts/gen_ref_pages.py`: to change a page, edit the docstring.
+The public API is the set of names that `pycordis/__init__.py` exports, and the public modules
+`pycordis.loader`, `pycordis.timer`, `pycordis.hmr`, `pycordis.fs`, and `pycordis.fs.watchdog`.
+Other modules are importable, but they can change in any release. The pages in this section
+are generated from the source docstrings by `scripts/gen_ref_pages.py`: to change a page, edit
+the docstring.
+
+## The Problem That pycordis Solves
+
+pycordis is for a host application that loads plugins while it runs. In such a program,
+plugins come and go: a user enables or disables a plugin, a developer edits its code and
+reloads it, or a service that the plugin uses is replaced. Two problems follow:
+
+- **Cleanup.** A plugin starts things: event listeners, timers, threads, file watches, and
+  services that other plugins use. When the plugin leaves, all of them must stop. Otherwise
+  the old plugin keeps running next to its replacement.
+- **Dependencies.** A plugin needs services that other plugins provide. Those services can
+  appear after the plugin, disappear before it, or be replaced while it runs. The plugin must
+  start only when its services exist, and stop before they go.
+
+pycordis solves both problems in the runtime:
+
+- A plugin makes every change through its `Context`, as an **effect**: a setup function that
+  returns its own inverse. The plugin runs in a `Fiber`, which records the inverses and runs
+  them, newest first, when the plugin leaves. The plugin needs no cleanup code.
+- A plugin declares the services that it needs in `inject`. Its fiber loads when every one of
+  them has a provider, unloads when one of them goes, and loads again against a new provider.
+  The plugins need no load order.
+
+The other modules support these two mechanisms. They run the work on one thread that the host
+controls, report errors, and give common plugin needs (timers, file watches, reloads) in a
+form that stops with the plugin. The table below gives the reason for each module. The
+section [From the Paper to the Code](#from-the-paper-to-the-code) gives the formal model.
 
 ## Modules
 
-| Module | Contents | Start with |
-|---|---|---|
-| [context](context.md) | The context, from which code registers effects and reads services | `Context` |
-| [fiber](fiber.md) | Fibers, effects, and the lifecycle state machine | `Fiber`, `FiberState`, `EffectHandle` |
-| [service](service.md) | Component classes that provide themselves as a service | `Service` |
-| [keys](keys.md) | Typed service keys | `Key`, `Keyable` |
-| [registry](registry.md) | Components, dependency declarations, and the loaded-component record | `inject`, `Component` |
-| [reflect](reflect.md) | The provider table and the accessors of a root context | `ReflectService` |
-| [events](events.md) | Event listeners and dispatch | `EventsService` |
-| [scheduler](scheduler.md) | The schedulers that run lifecycle steps on the owner thread | `ImmediateScheduler`, `FramePumpScheduler` |
-| [deferred](deferred.md) | The result of work that ends later | `Deferred` |
-| [errors](errors.md) | Errors and configuration issues | `CordisError`, `ValidationError` |
-| [logger](logger.md) | Logging through the standard `logging` package | `LoggerService` |
-| [traceable](traceable.md) | Views of a service for the context that reads it | `get_traceable` |
-| [disposables](disposables.md) | An ordered collection of removable registrations | `DisposableList` |
+| Module | Why it exists | Contents | Start with |
+|---|---|---|---|
+| [context](context.md) | A plugin acts through one object, so pycordis knows which plugin owns each change | The context, from which code registers effects and reads services | `Context` |
+| [fiber](fiber.md) | What a plugin starts must stop when the plugin leaves | Fibers, effects, and the lifecycle state machine | `Fiber`, `FiberState`, `EffectHandle` |
+| [service](service.md) | Plugins share objects with each other by name | Component classes that provide themselves as a service | `Service` |
+| [keys](keys.md) | A type checker cannot know the type of a service from a `str` name | Typed service keys | `Key`, `Keyable` |
+| [registry](registry.md) | A plugin must start only when the services that it needs exist | Components, dependency declarations, and the loaded-component record | `inject`, `Component` |
+| [reflect](reflect.md) | Different parts of the program can need different providers of one service name | The provider table and the accessors of a root context | `ReflectService` |
+| [events](events.md) | Plugins react to each other without holding references to each other | Event listeners and dispatch | `EventsService` |
+| [scheduler](scheduler.md) | The host keeps control of its thread and frame loop, with no event loop | The schedulers that run lifecycle steps on the owner thread | `ImmediateScheduler`, `FramePumpScheduler` |
+| [deferred](deferred.md) | Lifecycle work waits for slow work, such as work on another thread, without an event loop | The result of work that ends later | `Deferred` |
+| [errors](errors.md) | A broken rule or an invalid config must be clear, also when it fails in a later step | Errors and configuration issues | `CordisError`, `ValidationError` |
+| [logger](logger.md) | A host must see which plugin wrote a message, with the standard `logging` setup | Logging through the standard `logging` package | `LoggerService` |
+| [traceable](traceable.md) | A service that one plugin provides and another plugin calls must act for the caller | Views of a service for the context that reads it | `get_traceable` |
+| [disposables](disposables.md) | A service that keeps registrations, such as listeners, must remove each one alone | An ordered collection of removable registrations | `DisposableList` |
+| [loader](loader.md) | A host whose plugin list comes from data needs no `use` and `dispose` calls of its own | Entry trees that reconcile fibers with a list of plugin entries | `Loader` |
+| [timer](timer.md) | Plugins need delays and repeated work that run on the owner thread and stop with the plugin | The timer service and its clocks | `TimerService`, `ManualClock` |
+| [fs](fs.md) | Many plugins watch files, and each watch must stop with its plugin | The file-system service, its providers, and watches | `FsService`, `BaseProvider` |
+| [fs.watchdog](fs/watchdog.md) | A host needs one ready provider that watches the local disk | The provider that serves a mount from the change notifications of the operating system | `WatchdogProvider` |
+| [hmr](hmr.md) | A developer changes plugin code and sees the change with no restart of the host | Module reload and the move of live fibers to new code | `Hmr` |
 
 ## From the Paper to the Code
 

@@ -34,6 +34,11 @@ if TYPE_CHECKING:
 type ImportFunction = Callable[[str], object | Deferred[object]]
 """Resolves the `name` of an entry to a component.
 
+The plugin list names components as strings, because it is data. The tree turns each
+name into a component with this function. The default imports the module that the name
+gives; a host can give its own function, for example to load plugins from a folder
+that is not on `sys.path`.
+
 The function returns the component, or a `Deferred` of it. It raises an error, or the
 `Deferred` rejects, when the name has no component.
 """
@@ -77,6 +82,11 @@ def import_component(name: str, package: str | None = None) -> object:
 class EntryChange:
     """One change of a tree, reported to `EntryTree.commit` after it is applied.
 
+    The plugin list can change from more than one side: the host edits it, and a
+    plugin can disable itself or change entries through the `loader` service. A host
+    that saves the list must see those changes to write them back, and gets them as
+    `EntryChange` records (see `Loader` for which changes are reported).
+
     `options` and `legacy` are copies, so the host can keep them.
 
     - `options` is `None`: the entry was removed from `group`.
@@ -119,6 +129,10 @@ def _members(entry: Entry) -> list[Entry]:
 
 class EntryTree(ABC):
     """A tree of plugin entries that reconciles the fiber tree with its data.
+
+    `Loader` is the tree that a host uses. Subclass `EntryTree` for a component that
+    manages its own list of child plugins, such as a plugin that loads add-ons of its
+    own, so that those children get the same reconciliation and change reports.
 
     The root group holds a list of entry options. An entry whose component is a
     `Group` (or another `EntryTree`) holds more entries. The tree creates a fiber for

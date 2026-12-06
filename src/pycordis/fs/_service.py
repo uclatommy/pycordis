@@ -23,6 +23,12 @@ if TYPE_CHECKING:
 class FsProvider(Protocol):
     """A provider of the file-system locations below one mount point.
 
+    The file-system service does not watch files itself. Files can come from the
+    local disk, from an archive, from a remote store, or from a fake in a test, and
+    each source needs its own way to watch. A provider is that way for one source:
+    the host mounts it at a path prefix, and the service sends it every watch below
+    that prefix. `WatchdogProvider` is the provider for the local disk.
+
     A provider implements `watch`, or has no watch at all: when `FsService`
     routes a watch to a provider that has no `watch` method, it raises
     `FsError` with the code `NotSupported` instead of serving the watch.
@@ -177,6 +183,11 @@ class _Connection:
 
 class FsService(Service):
     """The file-system service: mounts, routing, and watch connections.
+
+    Load it once, usually on the root context. Plugins inject `fs` and call `watch`;
+    the host, or a provider component, calls `mount`. Because every watch goes
+    through this one service, a plugin never depends on which provider serves its
+    path, and a provider can be replaced while the watches keep running.
 
     Mount a provider at a path prefix with `mount`, and start a watch with
     `watch`. A path goes to the provider of the longest mount prefix that is

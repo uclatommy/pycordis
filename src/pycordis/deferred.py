@@ -1,5 +1,13 @@
 """The result of work that finishes later.
 
+Plugin work often waits: a disposer closes a connection, a setup reads a file on a
+worker thread, a provider waits for its users to unload. pycordis runs no event loop
+(see `pycordis.scheduler`), so `asyncio.Future` does not fit, and
+`concurrent.futures.Future` blocks the thread that waits for it. A `Deferred` is a
+result that a pycordis task can `await` without blocking the owner thread: the task
+parks, and the scheduler resumes it in a later step when the result is there. Any
+thread can complete it, which is how work on other threads reports back.
+
 `Deferred` is the one awaitable that a pycordis task can wait for. Start with
 `Deferred` to complete a result by hand, and with `Deferred.from_future` to connect work
 that runs on another thread.
@@ -17,6 +25,10 @@ _PENDING = object()
 
 class Deferred[T]:
     """A result that is not known yet. A task awaits it, and any thread completes it.
+
+    Return a `Deferred` from a disposer or a listener when its work ends later, and
+    `await` one in an async effect to wait for such work. Many pycordis methods return
+    one, such as `Fiber.dispose`, so a caller can wait until the change is complete.
 
     A `Deferred` completes once, with a value (`resolve`) or with an error (`reject`).
     A task that awaits it resumes after it completes, and `await` gives the value or

@@ -1,10 +1,22 @@
-"""Fibers and effects.
+"""Fibers and effects: how pycordis undoes everything that a plugin did.
 
-A fiber owns the effects that a unit of work registers, and reverts them when the unit
-ends. An effect runs some setup and collects the inverses of what the setup changed.
-A component runs in its own fiber, which loads when every service that the component
-injects has a provider. Start with `Fiber.effect` (through `Context.effect`),
-`EffectHandle`, and `FiberState`.
+A plugin that unloads must leave nothing behind: no listener that still fires, no
+timer that still runs, no service that other plugins still see. pycordis does not ask
+the plugin to clean up. It records each change that the plugin makes, together with
+the way to undo it, and undoes the changes itself when the plugin leaves.
+
+An *effect* is one such change: a setup function that makes the change and returns
+its inverse, the function that undoes it. A *fiber* is the record of one running
+component. It holds the effects that the component registers, and reverts them,
+newest first, when the component unloads or is disposed. Because pycordis can undo a
+component at any time, it can also stop and restart a component when a service that
+the component depends on changes: the fiber loads when every service that the
+component injects has a provider, and unloads and loads again when a provider
+changes.
+
+Fibers form a tree: a fiber that a component starts with `use` is a child of the
+component's fiber, and ends before its parent. Start with `Fiber.effect` (through
+`Context.effect`), `EffectHandle`, and `FiberState`.
 """
 
 import inspect
@@ -53,7 +65,29 @@ INACTIVE = "__INACTIVE__"
 
 
 class FiberState(IntEnum):
-    """The lifecycle state of a fiber."""
+    """The lifecycle state of a fiber.
+
+    A fiber does not run its component at once: it waits for the services that the
+    component needs, and it can stop and start again when they change. The state says
+    where the fiber is in that cycle. A host reads it with `Fiber.state`, for example
+    to show which plugins run and which ones wait or failed.
+
+    Attributes:
+        PENDING: The fiber waits, because a service that it injects has no provider,
+            or it has unloaded and has not loaded again yet.
+        LOADING: The component runs its setup.
+        ACTIVE: The setup is complete, and the effects of the component are in place.
+        FAILED: The setup raised. The fiber holds no effects, and `Fiber.error` gives
+            the error. The fiber does not load again until `Fiber.update` gives it a
+            new config.
+        DISPOSED: The fiber is disposed and never runs again. The state applies at
+            once; the `Deferred` that `Fiber.dispose` returns resolves when the
+            effects are reverted.
+        UNLOADING: The fiber reverts its effects, because a service that it injects
+            changed or went away, or because its setup failed. Next it goes to
+            `LOADING` when every service has a provider again, else to `PENDING` or
+            `FAILED`.
+    """
 
     PENDING = 0
     LOADING = 1
@@ -66,6 +100,11 @@ class FiberState(IntEnum):
 @dataclass(slots=True)
 class EffectMeta:
     """The label of an effect and the effects that it collected.
+
+    A host or a test that wants to know what a plugin has set up reads this record.
+    `Fiber.get_effects` gives one `EffectMeta` for each effect of the fiber, and the
+    label, such as `ctx.on(ready)` or `ctx.timeout()`, tells what kind of change it is.
+    Use it to show a plugin's effects, or to check that a plugin leaves none behind.
 
     Attributes:
         label: The name that the effect was created with.
@@ -203,6 +242,12 @@ async def _run_async_iterator(
 class EffectHandle:
     """The handle of one effect. Call it to revert the effect.
 
+    Most effects last as long as their plugin, and the fiber reverts them at the end.
+    Some must end sooner: a listener that is needed only until one event, or a
+    service that the plugin stops providing while it keeps running. The handle lets
+    the plugin revert one effect early, and leaves the others in place.
+    `Context.effect`, `Context.provide`, and the other registering methods return it.
+
     Calling the handle runs the inverses that the effect collected, newest first, and
     waits for each inverse that returns a `Deferred` before it runs the next. A second
     call does nothing. The call returns a `Deferred` when an inverse finishes later,
@@ -270,6 +315,14 @@ class EffectHandle:
 
 class Fiber:
     """A unit of work that owns effects and reverts them when it ends.
+
+    Each running component has a fiber. The fiber is what lets pycordis remove,
+    restart, or move a component while the program runs, with nothing left behind:
+    it waits until the services that the component needs exist, runs the component,
+    records every effect that the component registers, and reverts them all when the
+    component must stop. A host keeps the fiber that `Context.use` returns to watch
+    the component (`state`, `error`, `get_effects`) and to control it (`update`,
+    `restart`, `dispose`).
 
     A fiber has a lifecycle state (`FiberState`). Register effects on it through
     `Context.effect`. `Context.use` runs a component in a new fiber: the fiber loads
@@ -988,6 +1041,11 @@ def owns(scope: Fiber, chain: tuple["Restriction", ...], target: Fiber) -> bool:
 
 class FiberView:
     """A restricted component's read-only view of a fiber.
+
+    A `Fiber` gives its context, its parent, and the providers that it resolved, so
+    it would let a restricted component reach past its limits. A restricted component
+    gets this view in its place: it can watch any fiber that it sees, and control only
+    the fibers that it started.
 
     `Context.use`, `inject`, and `fiber` give a view in place of a `Fiber` in a
     restricted context. The view gives only `name`, `uid`, `state`, `error`,
