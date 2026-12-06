@@ -22,8 +22,14 @@ from watchdog.events import (  # noqa: E402
     DirCreatedEvent,
     DirDeletedEvent,
     DirMovedEvent,
+    FileAttribEvent,
+    FileClosedEvent,
+    FileClosedNoWriteEvent,
+    FileCreatedEvent,
+    FileDeletedEvent,
     FileModifiedEvent,
     FileMovedEvent,
+    FileOpenedEvent,
     FileSystemEvent,
     FileSystemEventHandler,
 )
@@ -353,24 +359,98 @@ def test_a_directory_that_leaves_the_tree_comes_off_the_observer(
     assert released == [rig.path("pkg")]
 
 
-def test_a_move_of_a_directory_reports_no_change(rig: _Rig) -> None:
-    sink, handler, _ = rig.watch(rig.dir)
+@pytest.mark.divergence("fs-watchdog")
+@pytest.mark.parametrize(
+    ("events", "relative", "filter"),
+    [
+        ([FileCreatedEvent], "a.txt", None),
+        ([FileCreatedEvent, FileModifiedEvent], "a.txt", None),
+        ([FileCreatedEvent, FileAttribEvent], "a.txt", None),
+        ([FileCreatedEvent, FileDeletedEvent], "a.txt", None),
+        ([FileCreatedEvent], "pkg/a.txt", ["pkg/**"]),
+    ],
+    ids=[
+        "created",
+        "created-modified",
+        "created-attrib",
+        "created-deleted",
+        "created-and-kept",
+    ],
+)
+def test_the_events_of_a_new_file_in_one_window_report_one_change(
+    rig: _Rig,
+    events: list[Callable[[str], FileSystemEvent]],
+    relative: str,
+    filter: WatchFilter | None,
+) -> None:
+    """A file that appears is a change of its path, whatever label the platform gives
+    to its first write, and the events of one window give one report. The filter
+    keeps a created file as it keeps any other file."""
+    sink, handler, _ = rig.watch(rig.dir, filter=filter)
 
-    handler.dispatch(DirMovedEvent(rig.path("old"), rig.path("new")))
+    for event in events:
+        handler.dispatch(event(rig.path(relative)))
+    rig.advance(WINDOW * 10)
+
+    assert sink.changes == [rig.path(relative)]
+
+
+@pytest.mark.parametrize(
+    ("event", "filter"),
+    [
+        (lambda rig: FileAttribEvent(rig.path("a.txt")), None),
+        (lambda rig: FileOpenedEvent(rig.path("a.txt")), None),
+        (lambda rig: FileClosedEvent(rig.path("a.txt")), None),
+        (lambda rig: FileClosedNoWriteEvent(rig.path("a.txt")), None),
+        (lambda rig: FileCreatedEvent(rig.path("a.txt"), is_synthetic=True), None),
+        (lambda rig: FileCreatedEvent(rig.path("other/a.txt")), ["pkg/**"]),
+        (lambda rig: DirMovedEvent(rig.path("old"), rig.path("new")), None),
+    ],
+    ids=[
+        "attrib",
+        "opened",
+        "closed",
+        "closed-no-write",
+        "synthetic-created",
+        "created-and-kept-out",
+        "directory-move",
+    ],
+)
+def test_an_event_that_is_not_a_change_reports_nothing(
+    rig: _Rig,
+    event: Callable[[_Rig], FileSystemEvent],
+    filter: WatchFilter | None,
+) -> None:
+    sink, handler, _ = rig.watch(rig.dir, filter=filter)
+
+    handler.dispatch(event(rig))
     rig.advance(WINDOW * 10)
 
     assert sink.changes == []
 
 
-def test_a_watched_file_reports_its_own_path_for_each_side_of_a_move(
-    rig: _Rig,
+@pytest.mark.parametrize(
+    "arrival",
+    [
+        lambda rig: FileMovedEvent(rig.path("a.tmp"), rig.path("a.txt")),
+        lambda rig: FileCreatedEvent(rig.path("a.txt")),
+    ],
+    ids=["moved-onto-it", "created"],
+)
+def test_a_watched_file_reports_its_own_path_and_no_other_entry_of_its_directory(
+    rig: _Rig, arrival: Callable[[_Rig], FileSystemEvent]
 ) -> None:
+    """A watch of a file reports the file when it is moved onto its path, or
+    created there, and reports nothing for another entry of the directory."""
     sink, handler, _ = rig.watch(rig.path("a.txt"))
 
     handler.dispatch(FileModifiedEvent(rig.path("b.txt")))
-    handler.dispatch(FileMovedEvent(rig.path("a.tmp"), rig.path("a.txt")))
+    handler.dispatch(FileCreatedEvent(rig.path("b.txt")))
     rig.advance(WINDOW * 10)
+    assert sink.changes == []
 
+    handler.dispatch(arrival(rig))
+    rig.advance(WINDOW * 20)
     assert sink.changes == [rig.path("a.txt")]
 
 

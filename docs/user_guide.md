@@ -447,8 +447,9 @@ A watch resolves its path (an absolute `str` or `os.PathLike`; a relative path r
 `FsError` with the code `InvalidPath`), routes it to the mount with the longest containing
 prefix, and starts the provider watch. It gives a `Watcher`:
 
-- `watch.on("change", listener)` — after each modification, replacement, or deletion of a
-  watched file. The listener takes the path.
+- `watch.on("change", listener)` — after each modification, replacement, deletion, or
+  appearance of a watched file. A file that appears is a file that is made at the path or
+  moved there from outside the watch. The listener takes the path.
 - `watch.on("ready", listener)` — once, after the provider finished its initial scan. A
   `ready` listener that joins later runs in a later scheduler step.
 - `watch.on("error", listener)` — on a failed listen, or on the error of a `change` or
@@ -503,10 +504,13 @@ watch.dispose()  # end the watch; the provider thread ends when the last watch e
 The provider reports the path of the file that changed. A watch of a directory reports the
 path of the changed file below it, written with the watch path as its prefix. A watch of a
 file reports that file, and a rename that replaces the file reports the same file. A
-change of a directory is not a change of a file, so a new, moved, or deleted directory
-reports nothing; the files below a new directory report on their first write. A rename
-gives one report for each side that the watch holds: the file that went away and the file
-that took its place. A watch path that goes through a symbolic link reports paths through
+file that appears at the path of a watch is a change, also when it is moved in from
+outside the watch. A change of only the attributes of a file (its mode or its times) is
+not a change. A change of a directory is not a change of a file, so a new, moved, or
+deleted directory reports nothing, and neither does a file that a directory brings into
+the watch or takes out of it. A file that is written in a new directory before the
+provider schedules the directory is not reported. A rename gives one report for each side
+that the watch holds: the file that went away and the file that took its place. A watch path that goes through a symbolic link reports paths through
 the same link. On an observer that needs one operating-system watch for each directory
 (inotify, kqueue, polling), a symbolic link to a directory is followed, and a change of a
 file inside its target reports the path through the link. An observer that watches a whole

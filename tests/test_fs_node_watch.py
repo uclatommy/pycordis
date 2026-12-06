@@ -302,6 +302,30 @@ def test_a_change_of_a_directory_entry_reports_the_changed_file(
     assert harness.paths(changes) == {entry}
 
 
+@pytest.mark.divergence("fs-watchdog")
+@pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
+@pytest.mark.parametrize("arrival", ["written", "moved-in"])
+def test_a_file_that_appears_in_a_watched_directory_is_reported(
+    harness: _Harness, arrival: str
+) -> None:
+    """A new file is a change, whether one call writes it at its path or a move
+    brings it in from a directory outside the watch. The wait does not write the
+    file again, so the report is the report of the appearance."""
+    _, changes = harness.watch(harness.dir)
+    appeared = harness.dir / "appeared.txt"
+
+    if arrival == "written":
+        appeared.write_text("a", encoding="utf-8")
+    else:
+        outside = harness.root_dir / "outside"
+        outside.mkdir()
+        (outside / "appeared.txt").write_text("a", encoding="utf-8")
+        os.replace(outside / "appeared.txt", appeared)
+    harness.wait_for_change(changes, retouch=False)
+
+    assert harness.paths(changes) == {os.fspath(appeared)}
+
+
 @pytest.mark.upstream(
     "fs-node/watch.spec.ts::Fs::watch::treats a file replaced with a symbolic link to a directory as a directory"  # noqa: E501
 )

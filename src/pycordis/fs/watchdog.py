@@ -105,6 +105,14 @@ event or the source of a `moved` event, on the schedule held by the directory
 that contains it.
 """
 
+_FILE_CHANGES = frozenset({"created", "modified", "deleted"})
+"""The events of a file that report the path of the file as a change.
+
+A file that appears, is written, or goes away is a change of the path. A `moved`
+event is a change of two paths and has its own rule. An event that only opens,
+closes, or changes the attributes of a file is not in the set.
+"""
+
 _ADDED = "added"
 """A directory stands at the path an observer reported."""
 
@@ -381,8 +389,8 @@ class _DirectoryStrategy(_Strategy):
             # The directory came to stand where it does as a whole, with the
             # entries it holds, so the kept directories inside it go on the
             # observer. A file that was written inside one of them before its
-            # schedule stood reports nothing: the report of its own first write
-            # follows, as the report of a file that is added.
+            # schedule stood reports nothing: the observer names no event for
+            # it, and the provider does not read the files of the directory.
             for below, below_entry in _watched_directories(
                 connection.root, connection.keep, inside=directory, entry=entry
             ):
@@ -524,19 +532,22 @@ class _Dispatch(FileSystemEventHandler):
 
         Args:
             event: The event `watchdog` reported. A modification of a file that
-                the watch holds reports a change, and so does a deletion of
-                one, and a move: each side of a move that the watch holds
-                reports its own path, the source for the file that went away
-                and the destination for the file that took its place. A file
+                the watch holds reports a change, and so does the creation of
+                one, a deletion of one, and a move: each side of a move that
+                the watch holds reports its own path, the source for the file
+                that went away and the destination for the file that took its
+                place. A creation is a change because a file that appears has
+                content that no listener has read, and not every platform
+                labels the first write of a new file as a modification. A file
                 that moves out of the watched tree is a deletion on an
-                observer that reports no destination for it. A created or
-                closed event reports no change, because a file that is only
-                added or opened does not change, and a write reports its own
-                modification. A synthetic event reports no change either,
-                because it is the handler's guess about a rename it could not
-                pair, not a notification. An event of a directory reports no
-                change. It carries the change of which directories the watch
-                covers, which the worker follows.
+                observer that reports no destination for it, and a file that
+                moves in from outside is a creation. An event that only
+                opens, closes, or changes the attributes of a file reports no
+                change. A synthetic event reports no change either, because
+                it is the handler's guess about a rename it could not pair,
+                not a notification. An event of a directory reports no change.
+                It carries the change of which directories the watch covers,
+                which the worker follows.
         """
         connection = self._connection
         if connection.silent or event.is_synthetic:
@@ -549,7 +560,7 @@ class _Dispatch(FileSystemEventHandler):
         if kind == "moved":
             self._report(_as_text(event.src_path))
             self._report(_as_text(event.dest_path))
-        elif kind == "modified" or kind == "deleted":
+        elif kind in _FILE_CHANGES:
             self._report(_as_text(event.src_path))
 
     def _hand_off_directory(self, kind: str, event: FileSystemEvent) -> None:
@@ -773,18 +784,24 @@ class WatchdogProvider(BaseProvider):
     path of the changed file below it, written with the watch path as its
     prefix, and a watch of a file reports its own path. A change of a directory
     reports nothing: a new, moved, or deleted directory is not a change of a
-    file, and the files below a new directory report on their first write. A
-    rename gives one report for each side that the watch holds, so a rename
-    that replaces a file reports the path of that file. A deletion of a file
-    is a change of it, and so is a move of a file out of the watched tree, which
-    Linux and Windows report as a deletion. A watch path that goes through a
-    symbolic link reports paths through the same link. On an observer that
-    needs one watch for each directory, a symbolic link to a directory is
-    followed, and a change of a file inside its target reports the path through
-    the link. The provider reads the names of a directory in sorted order, so a
-    directory that two paths reach reports through the path that comes first. A
-    watched file that a symbolic link to a directory replaces reports its
-    removal, and such an observer then reports no change inside that directory.
+    file. A file that appears is a change of it, whether it is made at the path
+    or moved there from outside the watch, and so is a modification of a file.
+    A change of only the attributes of a file (its mode or its times) is not a
+    change. A rename gives one report for each side that the watch holds, so a
+    rename that replaces a file reports the path of that file. A deletion of a
+    file is a change of it, and so is a move of a file out of the watched tree,
+    which Linux and Windows report as a deletion. A file that a directory
+    brings into the watch or takes out of it reports nothing: the observer
+    names the directory, not its files, and a file that is written in a new
+    directory before the provider schedules the directory is not reported. A
+    watch path that goes through a symbolic link reports paths through the
+    same link. On an observer that needs one watch for each directory, a
+    symbolic link to a directory is followed, and a change of a file inside its
+    target reports the path through the link. The provider reads the names of a
+    directory in sorted order, so a directory that two paths reach reports
+    through the path that comes first. A watched file that a symbolic link to a
+    directory replaces reports its removal, and such an observer then reports
+    no change inside that directory.
 
     A failure of a schedule reaches the `error` listeners of its watch. An
     emitter failure that `watchdog` does not raise cannot reach them: the
