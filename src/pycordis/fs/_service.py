@@ -45,15 +45,20 @@ class FsProvider(Protocol):
         the location is a file, and otherwise the path of the file below the
         location, written with the location as its prefix. The report of a
         file that a move took away and the report of the file that took its
-        place are two changes, one for each side that the watch holds. A change
-        of a directory is not a change, and neither is a change of only the
-        attributes of a file. A file that a directory brings into the location
-        or takes out of it, by a move or a rename of the directory, is not
-        reported. The provider applies the filter of `options` to the files
-        below a watched directory, and never to the location. It reports
-        nothing after the disposer runs. When this method raises, or returns a
-        value that is not callable, the service closes the sink of the call and
-        does not connect the provider.
+        place are two changes, one for each side that the watch holds. A
+        directory that leaves the location, by a deletion or a move, is one
+        `change` that names the directory, because its files are gone when the
+        provider learns of it. A listener reads the change of a directory as a
+        change of each path at or below it, also when the filter keeps no file
+        below the directory. A change of only the attributes of a file is not
+        a change, and neither is a change of a directory that stays. A file
+        that a directory brings into the location, by a move or a rename of
+        the directory, is not reported. A watch of a file reports only its
+        own path. The provider applies the filter of `options` to the files
+        and directories below a watched directory, and never to the location.
+        It reports nothing after the disposer runs. When this method raises,
+        or returns a value that is not callable, the service closes the sink
+        of the call and does not connect the provider.
 
         Args:
             sink: The event entry point of this connection. It is closed

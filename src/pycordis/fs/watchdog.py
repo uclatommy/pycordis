@@ -105,6 +105,14 @@ event or the source of a `moved` event, on the schedule held by the directory
 that contains it.
 """
 
+_DIRECTORY_DEPARTURES = frozenset({"deleted", "moved"})
+"""The events of a directory whose source path is a directory that left the watch.
+
+A directory that is deleted, or that moves, is gone from its path. Its files are
+gone with it when the observer reports the event, so the report names the
+directory.
+"""
+
 _FILE_CHANGES = frozenset({"created", "modified", "deleted"})
 """The events of a file that report the path of the file as a change.
 
@@ -500,15 +508,18 @@ class _Dispatch(FileSystemEventHandler):
 
     Every report names the changed file, in the form of the watch path: a watch
     of a directory reports the watch path with the path of the file below it,
-    and a watch of a file reports the watch path. An event of a directory
-    reports nothing, because it is not a change of a file. The filter decides
-    which events reach the watch: a change of a path the filter does not keep,
-    or of a path below a directory the filter does not keep, adds nothing,
-    because `compile_filter` keeps a path only when it keeps each directory
-    above it. The filter is never applied to the watched path itself, so an
-    empty filter, which has rules for no path at all, reports nothing and
-    leaves the operating-system watch scheduled: a watch that gets no rule
-    reports no change.
+    and a watch of a file reports the watch path. A directory that leaves the
+    watch is the one change of a directory that reports: its report names the
+    directory, because its files are gone when the observer reports the event,
+    and a listener reads it as a change of each path at or below the directory.
+    No other event of a directory reports. The filter decides which events
+    reach the watch: a change of a path the filter does not keep, or of a path
+    below a directory the filter does not keep, adds nothing, because
+    `compile_filter` keeps a path only when it keeps each directory above it.
+    The filter is never applied to the watched path itself, so an empty filter,
+    which has rules for no path at all, reports nothing and leaves the
+    operating-system watch scheduled: a watch that gets no rule reports no
+    change.
     """
 
     __slots__ = ("_connection", "_notify")
@@ -545,8 +556,14 @@ class _Dispatch(FileSystemEventHandler):
                 opens, closes, or changes the attributes of a file reports no
                 change. A synthetic event reports no change either, because
                 it is the handler's guess about a rename it could not pair,
-                not a notification. An event of a directory reports no change.
-                It carries the change of which directories the watch covers,
+                not a notification. A directory that leaves the watch, by a
+                deletion or as the source of a move, reports one change that
+                names the directory, when the filter keeps the directory. An
+                observer cannot tell a deletion from a move out of the tree,
+                so a directory that is deleted reports its path in addition to
+                the files that its deletion removed. Every other event of a
+                directory reports no change. An event of a directory also
+                carries the change of which directories the watch covers,
                 which the worker follows.
         """
         connection = self._connection
@@ -554,6 +571,8 @@ class _Dispatch(FileSystemEventHandler):
             return
         kind = event.event_type
         if event.is_directory:
+            if kind in _DIRECTORY_DEPARTURES:
+                self._report(_as_text(event.src_path), directory=True)
             if kind in _DIRECTORY_CHANGES:
                 self._hand_off_directory(kind, event)
             return
@@ -587,16 +606,19 @@ class _Dispatch(FileSystemEventHandler):
             if destination:
                 self._notify(self._connection, _ADDED, destination)
 
-    def _report(self, path: str) -> None:
-        """Hand the report of a change of the file at `path` to the worker.
+    def _report(self, path: str, directory: bool = False) -> None:
+        """Hand the report of a change of the file or directory at `path` to the worker.
 
-        Nothing is handed over when the watch does not hold the file: a file of
-        another entry of the directory of a watched file, a file outside the
-        watch, or a file that the filter does not keep.
+        Nothing is handed over when the watch does not hold the path: a file of
+        another entry of the directory of a watched file, a path outside the
+        watch, or a path that the filter does not keep. A watch of a file
+        reports no directory.
 
         Args:
             path: The path the observer named, in its resolved form. An empty
                 path is the side of a move that the observer could not name.
+            directory: Whether the path is a directory that left the watch. The
+                filter keeps a directory by its rule for directories.
         """
         connection = self._connection
         if not path:
@@ -605,12 +627,12 @@ class _Dispatch(FileSystemEventHandler):
             # A change of the watched file is a change of the watched path, and
             # no filter applies to it. Other events name another entry of the
             # directory that holds the watched file, so they change nothing.
-            if path == connection.file_path:
+            if not directory and path == connection.file_path:
                 self._notify(connection, _CHANGED, connection.watch_path)
             return
         entry = connection.entry_of(path)
         if entry is None or (
-            connection.keep is not None and not connection.keep(entry, False)
+            connection.keep is not None and not connection.keep(entry, directory)
         ):
             return
         self._notify(connection, _CHANGED, connection.report_path(entry))
@@ -782,19 +804,34 @@ class WatchdogProvider(BaseProvider):
 
     A report names the file that changed. A watch of a directory reports the
     path of the changed file below it, written with the watch path as its
-    prefix, and a watch of a file reports its own path. A change of a directory
-    reports nothing: a new, moved, or deleted directory is not a change of a
-    file. A file that appears is a change of it, whether it is made at the path
-    or moved there from outside the watch, and so is a modification of a file.
-    A change of only the attributes of a file (its mode or its times) is not a
-    change. A rename gives one report for each side that the watch holds, so a
-    rename that replaces a file reports the path of that file. A deletion of a
-    file is a change of it, and so is a move of a file out of the watched tree,
-    which Linux and Windows report as a deletion. A file that a directory
-    brings into the watch or takes out of it reports nothing: the observer
-    names the directory, not its files, and a file that is written in a new
-    directory before the provider schedules the directory is not reported. A
-    watch path that goes through a symbolic link reports paths through the
+    prefix, and a watch of a file reports its own path. A file that appears is
+    a change of it, whether it is made at the path or moved there from outside
+    the watch, and so is a modification of a file. A change of only the
+    attributes of a file (its mode or its times) is not a change. A rename gives
+    one report for each side that the watch holds, so a rename that replaces a
+    file reports the path of that file. A deletion of a file is a change of it,
+    and so is a move of a file out of the watched tree, which Linux and Windows
+    report as a deletion.
+
+    A directory that leaves the watch, by a deletion, a move out of the watched
+    tree, or a rename inside it, is one change that names the directory, and a
+    listener reads it as a change of each path at or below the directory. The
+    files of the directory are gone when the observer reports the event, so the
+    provider cannot name them. The provider reports the directory when the
+    filter keeps it, so a directory that the filter keeps but that holds no kept
+    file also reports its path (the filter `["*.py"]` keeps the directory `sub`,
+    because a later pattern can lead below it). The observer cannot tell a
+    deletion from a move out of the tree, so a directory that is deleted with
+    its files reports its own path in addition to each file. A removed empty
+    directory reports its path too. On Windows the event of a removed path has
+    no type, so the filter tests the removed directory as a file. A new
+    directory, a directory that only changes, and a watched directory that is
+    itself deleted or moved report nothing. A file that a directory brings into
+    the watch reports nothing: the observer names the directory, not its files,
+    and a file that is written in a new directory before the provider schedules
+    the directory is not reported.
+
+    A watch path that goes through a symbolic link reports paths through the
     same link. On an observer that needs one watch for each directory, a
     symbolic link to a directory is followed, and a change of a file inside its
     target reports the path through the link. The provider reads the names of a

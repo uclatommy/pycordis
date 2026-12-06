@@ -21,6 +21,7 @@ pytest.importorskip("watchdog")
 from watchdog.events import (  # noqa: E402
     DirCreatedEvent,
     DirDeletedEvent,
+    DirModifiedEvent,
     DirMovedEvent,
     FileAttribEvent,
     FileClosedEvent,
@@ -286,6 +287,7 @@ def test_an_empty_filter_reports_no_change(rig: _Rig) -> None:
     file, file_handler, _ = rig.watch(rig.path("a.txt"), filter=[])
 
     directory_handler.dispatch(FileModifiedEvent(rig.path("a.txt")))
+    directory_handler.dispatch(DirDeletedEvent(rig.path("pkg")))
     file_handler.dispatch(FileModifiedEvent(rig.path("a.txt")))
     rig.advance(WINDOW * 10)
 
@@ -335,28 +337,59 @@ def test_a_schedule_that_does_not_come_off_is_logged(
     assert f"failed to release the watch of {rig.path('ended')}" in caplog.text
 
 
+@pytest.mark.divergence("fs-watchdog")
 @pytest.mark.parametrize(
-    "event",
-    [DirDeletedEvent, lambda path: DirMovedEvent(path, "")],
-    ids=["deleted", "moved-to-an-unnamed-destination"],
+    ("event", "watched", "filter", "leaves"),
+    [
+        (lambda rig: DirDeletedEvent(rig.path("pkg")), "dir", None, True),
+        (lambda rig: DirMovedEvent(rig.path("pkg"), ""), "dir", None, True),
+        (
+            lambda rig: DirMovedEvent(rig.path("pkg"), rig.path("renamed")),
+            "dir",
+            None,
+            True,
+        ),
+        (lambda rig: DirDeletedEvent(rig.path("pkg")), "dir", ["*.py"], True),
+        (lambda rig: DirDeletedEvent(rig.path("pkg")), "dir", ["other/**"], False),
+        (lambda rig: DirDeletedEvent(rig.path("pkg")), "file", None, False),
+    ],
+    ids=[
+        "deleted",
+        "moved-to-an-unnamed-destination",
+        "moved-inside-the-watch",
+        "kept-with-no-kept-file",
+        "kept-out",
+        "watch-of-a-file",
+    ],
 )
-def test_a_directory_that_leaves_the_tree_comes_off_the_observer(
+def test_a_directory_that_leaves_the_tree_is_one_change_and_comes_off_the_observer(
     rig: _Rig,
     monkeypatch: pytest.MonkeyPatch,
-    event: Callable[[str], FileSystemEvent],
+    event: Callable[[_Rig], FileSystemEvent],
+    watched: str,
+    filter: WatchFilter | None,
+    leaves: bool,
 ) -> None:
+    """A directory that leaves reports its own path once, when the filter keeps it
+    as a directory, and its schedules come off the observer. The files of the
+    directory are gone when the event arrives, so the report names the directory.
+    A directory that the filter does not keep, and any directory of the watch of
+    a file, report nothing and take nothing off."""
     Path(rig.path("pkg")).mkdir()
-    _, handler, _ = rig.watch(rig.dir)
+    sink, handler, _ = rig.watch(
+        rig.dir if watched == "dir" else rig.path("a.txt"), filter=filter
+    )
     released: list[str] = []
 
     def record(self: object, watch: ObservedWatch) -> None:
         released.append(watch.path)
 
     monkeypatch.setattr(watchdog_module.Observer, "unschedule", record)
-    handler.dispatch(event(rig.path("pkg")))
+    handler.dispatch(event(rig))
     rig.advance(WINDOW * 10)
 
-    assert released == [rig.path("pkg")]
+    assert sink.changes == ([rig.path("pkg")] if leaves else [])
+    assert released == ([rig.path("pkg")] if leaves else [])
 
 
 @pytest.mark.divergence("fs-watchdog")
@@ -404,7 +437,8 @@ def test_the_events_of_a_new_file_in_one_window_report_one_change(
         (lambda rig: FileClosedNoWriteEvent(rig.path("a.txt")), None),
         (lambda rig: FileCreatedEvent(rig.path("a.txt"), is_synthetic=True), None),
         (lambda rig: FileCreatedEvent(rig.path("other/a.txt")), ["pkg/**"]),
-        (lambda rig: DirMovedEvent(rig.path("old"), rig.path("new")), None),
+        (lambda rig: DirModifiedEvent(rig.path("pkg")), None),
+        (lambda rig: DirDeletedEvent(rig.dir), None),
     ],
     ids=[
         "attrib",
@@ -413,7 +447,8 @@ def test_the_events_of_a_new_file_in_one_window_report_one_change(
         "closed-no-write",
         "synthetic-created",
         "created-and-kept-out",
-        "directory-move",
+        "directory-modified",
+        "watched-directory-deleted",
     ],
 )
 def test_an_event_that_is_not_a_change_reports_nothing(

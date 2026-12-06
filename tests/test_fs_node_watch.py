@@ -326,6 +326,32 @@ def test_a_file_that_appears_in_a_watched_directory_is_reported(
     assert harness.paths(changes) == {os.fspath(appeared)}
 
 
+@pytest.mark.divergence("fs-watchdog")
+@pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
+@pytest.mark.parametrize("departure", ["moved-out", "renamed-inside"])
+def test_a_directory_that_leaves_a_watched_directory_reports_its_path(
+    harness: _Harness, departure: str
+) -> None:
+    """A directory that moves out of the watch, or is renamed inside it, is a change
+    of the path it left. Its files are gone when the observer reports the event, so
+    the report names the directory. The wait does not write a file again."""
+    leaving = harness.dir / "pkg"
+    harness.make("pkg/a.txt")
+    _, changes = harness.watch(harness.dir)
+    harness.drain(changes)
+
+    if departure == "moved-out":
+        outside = harness.root_dir / "outside"
+        outside.mkdir()
+        os.replace(leaving, outside / "pkg")
+    else:
+        os.replace(leaving, harness.dir / "renamed")
+    harness.wait_for_change(changes, retouch=False)
+    harness.settle()
+
+    assert os.fspath(leaving) in harness.paths(changes)
+
+
 @pytest.mark.upstream(
     "fs-node/watch.spec.ts::Fs::watch::treats a file replaced with a symbolic link to a directory as a directory"  # noqa: E501
 )
@@ -630,9 +656,8 @@ def test_a_deleted_directory_comes_off_the_observer(
 
     A deletion is a change of the directories its path stands under, so the
     provider follows it the same way it follows a move: the directory and the
-    directories below it come off the observer. The deleted directory is no
-    change of a file, so only a file that the deletion removed can report, and
-    it reports its own path.
+    directories below it come off the observer. A directory that is removed
+    reports its own path, and so does a file that the deletion removed.
     """
     harness, schedules = watched_harness
     removed = harness.make("pkg/deep/deeper/a.md")
@@ -650,7 +675,12 @@ def test_a_deleted_directory_comes_off_the_observer(
     # A directory below the deleted one comes off with it.
     harness.wait_for(lambda: {deep_dir, deeper_dir} <= set(schedules.stopped))
     harness.settle()
-    assert harness.paths(changes) <= {removed}
+    # The deleted directory reports its path, which covers the paths below it. A
+    # file or a directory below it can report too, if the observer names it
+    # before its schedule comes off.
+    reported = harness.paths(changes)
+    assert os.fspath(deep) in reported
+    assert reported <= {removed, os.fspath(deep), os.fspath(deeper)}
 
 
 @pytest.mark.upstream(
