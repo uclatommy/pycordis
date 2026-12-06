@@ -5766,10 +5766,10 @@ note = "A compiled filter answers for one entry name and its type, and rejects a
 
 [items."fs-node/src/watcher.ts:watchPath"]
 status = "adapted"
-target = "pycordis.fs.watchdog._Dispatch._report"
+target = "pycordis.fs.watchdog._Dispatch"
 hash = "662919c1a66eb2930eea676ce523da4d46badd642dceef3e177dff74ab69acea"
 divergence = "fs-watchdog"
-note = "The provider decides, for the path of one changed file, whether the watch holds it and whether the filter keeps it, and reports the path of the file in the form of the watch path. A directory event reports nothing, and each side of a move that the watch holds reports."
+note = "The provider selects the events of a file that are changes: a modification, a creation, a deletion, and each side of a move, so a file that appears reports. A directory that leaves the watch, by a deletion or as the source of a move, reports its own path, and a directory that arrives is read by the worker, which reports each file below it that the filter keeps. For the path of one changed file or directory it decides whether the watch holds it and whether the filter keeps it, and reports the path in the form of the watch path. Every other event of a directory reports nothing."
 
 [items."fs-node/tests/file.spec.ts:<rest>"]
 status = "pending"
@@ -5993,7 +5993,7 @@ note = "The removal of the file is a change, so the watch reports the path it ho
 status = "adapted"
 hash = "93c485faeee718753afb6e1a3e6df654e117250a9302ef534f5f77b33e3f55d2"
 divergence = "fs-watchdog"
-note = "On an observer that needs one operating-system watch for each directory, the provider follows a link to a directory and reports a changed file inside its target through the link. An observer that watches a whole tree reports what the operating system reports for that tree, which has no change inside a link target outside it. Test: `test_a_symlink_inside_the_tree_schedules_its_target_once` in tests/test_fs_node_watch.py."
+note = "On an observer that needs one operating-system watch for each directory, the provider follows a link to a directory and reports a changed file inside its target through the link. An observer that watches a whole tree reports what the operating system reports for that tree, which has no change inside a link target outside it, and the provider follows no link in its read of a directory that arrives. Tests: `test_a_symlink_inside_the_tree_schedules_its_target_once` in tests/test_fs_node_watch.py, and `test_the_walk_of_an_arriving_directory_follows_each_link_once` in tests/test_fs_watchdog_events.py."
 
 [items."fs/index.spec.ts::Fs::file::reads the content of a stream in several forms"]
 status = "diverged"

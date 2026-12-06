@@ -302,6 +302,81 @@ def test_a_change_of_a_directory_entry_reports_the_changed_file(
     assert harness.paths(changes) == {entry}
 
 
+@pytest.mark.divergence("fs-watchdog")
+@pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
+@pytest.mark.parametrize(
+    "arrival", ["written", "moved-in", "directory-moved-in", "written-after-mkdir"]
+)
+def test_a_file_that_appears_in_a_watched_directory_is_reported(
+    harness: _Harness, arrival: str
+) -> None:
+    """A new file is a change, whether one call writes it at its path, a move brings
+    it in from a directory outside the watch, a directory that holds it moves in,
+    or it is written in a directory directly after the directory is made. The
+    observer names a directory and not the files of the directory, so the report of
+    those files comes from the read of the directory. The wait does not write a
+    file again, so each report is the report of the appearance."""
+    _, changes = harness.watch(harness.dir)
+    outside = harness.root_dir / "outside"
+    outside.mkdir()
+
+    if arrival == "written":
+        expected = {harness.dir / "appeared.txt"}
+        (harness.dir / "appeared.txt").write_text("a", encoding="utf-8")
+    elif arrival == "moved-in":
+        expected = {harness.dir / "appeared.txt"}
+        (outside / "appeared.txt").write_text("a", encoding="utf-8")
+        os.replace(outside / "appeared.txt", harness.dir / "appeared.txt")
+    elif arrival == "directory-moved-in":
+        expected = {
+            harness.dir / "pkg" / "a.txt",
+            harness.dir / "pkg" / "deep" / "b.txt",
+        }
+        (outside / "pkg" / "deep").mkdir(parents=True)
+        (outside / "pkg" / "a.txt").write_text("a", encoding="utf-8")
+        (outside / "pkg" / "deep" / "b.txt").write_text("b", encoding="utf-8")
+        os.replace(outside / "pkg", harness.dir / "pkg")
+    else:
+        expected = {harness.dir / "pkg" / "a.txt"}
+        (harness.dir / "pkg").mkdir()
+        (harness.dir / "pkg" / "a.txt").write_text("a", encoding="utf-8")
+    names = {os.fspath(path) for path in expected}
+    harness.wait_for(lambda: names <= harness.paths(changes))
+    harness.settle()
+
+    assert harness.paths(changes) == names
+
+
+@pytest.mark.divergence("fs-watchdog")
+@pytest.mark.parametrize("harness", ["native", "one_directory"], indirect=True)
+@pytest.mark.parametrize("departure", ["moved-out", "renamed-inside"])
+def test_a_directory_that_leaves_a_watched_directory_reports_its_path(
+    harness: _Harness, departure: str
+) -> None:
+    """A directory that moves out of the watch, or is renamed inside it, is a change
+    of the path it left. Its files are gone when the observer reports the event, so
+    the report names the directory. A directory that is renamed inside the watch
+    arrives at its new path, so its files report there. The wait does not write a
+    file again."""
+    leaving = harness.dir / "pkg"
+    harness.make("pkg/a.txt")
+    _, changes = harness.watch(harness.dir)
+    harness.drain(changes)
+
+    expected = {os.fspath(leaving)}
+    if departure == "moved-out":
+        outside = harness.root_dir / "outside"
+        outside.mkdir()
+        os.replace(leaving, outside / "pkg")
+    else:
+        os.replace(leaving, harness.dir / "renamed")
+        expected.add(os.fspath(harness.dir / "renamed" / "a.txt"))
+    harness.wait_for(lambda: expected <= harness.paths(changes))
+    harness.settle()
+
+    assert expected <= harness.paths(changes)
+
+
 @pytest.mark.upstream(
     "fs-node/watch.spec.ts::Fs::watch::treats a file replaced with a symbolic link to a directory as a directory"  # noqa: E501
 )
@@ -606,9 +681,8 @@ def test_a_deleted_directory_comes_off_the_observer(
 
     A deletion is a change of the directories its path stands under, so the
     provider follows it the same way it follows a move: the directory and the
-    directories below it come off the observer. The deleted directory is no
-    change of a file, so only a file that the deletion removed can report, and
-    it reports its own path.
+    directories below it come off the observer. A directory that is removed
+    reports its own path, and so does a file that the deletion removed.
     """
     harness, schedules = watched_harness
     removed = harness.make("pkg/deep/deeper/a.md")
@@ -626,7 +700,12 @@ def test_a_deleted_directory_comes_off_the_observer(
     # A directory below the deleted one comes off with it.
     harness.wait_for(lambda: {deep_dir, deeper_dir} <= set(schedules.stopped))
     harness.settle()
-    assert harness.paths(changes) <= {removed}
+    # The deleted directory reports its path, which covers the paths below it. A
+    # file or a directory below it can report too, if the observer names it
+    # before its schedule comes off.
+    reported = harness.paths(changes)
+    assert os.fspath(deep) in reported
+    assert reported <= {removed, os.fspath(deep), os.fspath(deeper)}
 
 
 @pytest.mark.upstream(

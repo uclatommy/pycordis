@@ -59,6 +59,7 @@ nav = [
       { "Context Restriction" = "build_specs/completed/context_restriction.md" },
       { "Core Port" = "build_specs/completed/core_port.md" },
       { "Declarative Loader" = "build_specs/completed/declarative_loader.md" },
+      { "File Appearance" = "build_specs/completed/file_appearance.md" },
       { "File Watch" = "build_specs/completed/file_watch.md" },
       { "Graph Helpers" = "build_specs/completed/graph_helpers.md" },
       { "Hmr Import Thread" = "build_specs/completed/hmr_import_thread.md" },

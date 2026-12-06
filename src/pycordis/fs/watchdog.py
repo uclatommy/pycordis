@@ -97,12 +97,30 @@ _PER_DIRECTORY_OBSERVER_MODULES = frozenset(
 for each watched directory."""
 
 _DIRECTORY_CHANGES = frozenset({"created", "deleted", "moved"})
-"""The events of a directory that change the set of directories a watch covers.
+"""The events of a directory that change what a watch covers.
 
 An observer reports a new directory with a `created` event or with the
 destination of a `moved` event, and a directory that is gone with a `deleted`
 event or the source of a `moved` event, on the schedule held by the directory
-that contains it.
+that contains it. A directory that arrives brings files and directories that the
+observer names with no event, and a directory that is gone takes its schedules
+with it.
+"""
+
+_DIRECTORY_DEPARTURES = frozenset({"deleted", "moved"})
+"""The events of a directory whose source path is a directory that left the watch.
+
+A directory that is deleted, or that moves, is gone from its path. Its files are
+gone with it when the observer reports the event, so the report names the
+directory.
+"""
+
+_FILE_CHANGES = frozenset({"created", "modified", "deleted"})
+"""The events of a file that report the path of the file as a change.
+
+A file that appears, is written, or goes away is a change of the path. A `moved`
+event is a change of two paths and has its own rule. An event that only opens,
+closes, or changes the attributes of a file is not in the set.
 """
 
 _ADDED = "added"
@@ -161,41 +179,55 @@ def _join(entry: str, name: str) -> str:
     return f"{entry}/{name}" if entry else name
 
 
-def _keeps(keep: _Keep | None, entry: str) -> bool:
-    """Tell whether the filter of a watch keeps a directory below the watched one.
+def _keeps(keep: _Keep | None, entry: str, directory: bool = True) -> bool:
+    """Tell whether the filter of a watch keeps a path below the watched directory.
 
     Args:
         keep: The filter of the watch, or `None` when the watch has no filter
             and keeps every path below the watched directory.
-        entry: The path of the directory below the watched directory, as the
-            watch reports it, with the separators a filter pattern uses.
+        entry: The path below the watched directory, as the watch reports it,
+            with the separators a filter pattern uses.
+        directory: Whether the path is a directory.
 
     Returns:
-        Whether the filter keeps the directory.
+        Whether the filter keeps the path.
     """
-    return keep is None or keep(entry, True)
+    return keep is None or keep(entry, directory)
 
 
-def _watched_directories(
-    root: str, keep: _Keep | None, inside: str | None = None, entry: str = ""
-) -> Iterator[tuple[str, str]]:
-    """Give the directories one watch of `root` has to schedule, with their entries.
+def _watched_tree(
+    root: str,
+    keep: _Keep | None,
+    inside: str | None = None,
+    entry: str = "",
+    files: bool = False,
+    links: bool = True,
+) -> Iterator[tuple[str, str, bool]]:
+    """Give the kept part of one tree: its directories, and on request its files.
 
     The pass starts at `inside`, or at `root` when the caller names no `inside`,
     and gives that directory first. The filter has no rule for the directory a
     watch starts on, so the pass gives it without a test: the caller decides
     whether the watch has a use for it. Every directory after it is one below it
     that the filter keeps, tested by the same rule that keeps an event, because
-    `keep` is the filter of the watch of `root`.
+    `keep` is the filter of the watch of `root`. Every file is one that the
+    filter keeps.
 
     The pass goes through the kept part of the tree once, and gives no directory
-    twice, whatever symbolic links reach it. It follows a symbolic link to a
-    directory, which is what a recursive schedule does, and gives each directory
-    in its resolved form, which is the path the operating system names. The
-    pass visits the names of a directory in sorted order, so the path through
-    which a directory is reached first, and the entry that goes with it, is the
-    same on every run. A link that dangles, and a directory the pass cannot
-    read, give no schedule.
+    twice, whatever symbolic links reach it. With `links`, it follows a symbolic
+    link to a directory, which is what a recursive schedule does; without it, it
+    gives no directory that a link names and nothing below one. It gives each
+    directory in its resolved form, which is the path the operating system
+    names. The pass visits the names of a directory in sorted order, so the path
+    through which a directory is reached first, and the entry that goes with it,
+    is the same on every run. A link that dangles, and a directory the pass
+    cannot read, give no schedule.
+
+    The pass gives a directory before it reads the entries of that directory,
+    and the caller works on each item as the pass gives it. A caller that
+    schedules each directory as the pass gives it has the directory on the
+    observer before the pass lists its files, so a file that is written while the
+    pass runs has an event, or is in the pass, or both.
 
     Args:
         root: The resolved directory the watch holds, which the filter is
@@ -205,22 +237,31 @@ def _watched_directories(
             starts from, when the directories above it are scheduled already.
         entry: The path of `inside` below the watched directory, as the watch
             reports it. The caller gives it when it gives `inside`.
+        files: Whether the pass gives the kept files below the directories, as
+            well as the directories.
+        links: Whether the pass follows a symbolic link to a directory.
 
     Yields:
-        Each directory to schedule, in its resolved form, with its entry: the
-        path below the watched directory through which the pass reached it, in
-        the form of a filter pattern. `inside` or `root` comes first.
+        One triple for each kept directory, and for each kept file when `files`
+        is true: the path in its resolved form for a directory, or through the
+        directory that holds it for a file; its entry, which is the path below
+        the watched directory through which the pass reached it, in the form of
+        a filter pattern; and whether it is a directory. `inside` or `root`
+        comes first.
     """
     start = root if inside is None else inside
-    yield start, entry
+    yield start, entry, True
     visited = {start}
-    for directory, names, _entries in os.walk(start, followlinks=True):
+    for directory, names, filenames in os.walk(start, followlinks=links):
         names.sort()
         above = _as_entry(os.path.relpath(directory, start))
         above = entry if above == "." else _join(entry, above)
         kept: list[str] = []
         for name in names:
-            target = os.path.realpath(os.path.join(directory, name))
+            path = os.path.join(directory, name)
+            if not links and os.path.islink(path):
+                continue
+            target = os.path.realpath(path)
             below = _join(above, name)
             if target in visited or not _keeps(keep, below):
                 continue
@@ -228,8 +269,13 @@ def _watched_directories(
             # Pruning the names of this directory is what keeps the pass off an
             # excluded subtree.
             kept.append(name)
-            yield target, below
+            yield target, below, True
         names[:] = kept
+        if files:
+            for name in sorted(filenames):
+                below = _join(above, name)
+                if _keeps(keep, below, directory=False):
+                    yield os.path.join(directory, name), below, False
 
 
 # A strategy decides how the provider puts a watch on one kind of observer. The two
@@ -239,9 +285,14 @@ class _Strategy(ABC):
     """How the provider schedules the directories of one kind of observer.
 
     A strategy has three operations: `plan` gives the schedules a connection
-    needs, `follows` tells whether the connection needs its directory events
-    followed, and `follow` serves one such event on the worker. It holds no
-    state, so the provider and every runner share one instance.
+    needs, `follows` tells whether a change of a directory is work for the
+    connection, and `follow` serves one such change on the worker. A directory
+    that arrives is work on every observer, because the files that it brings
+    are reported by the same walk of the tree; the strategy decides only
+    whether each directory of the walk goes on the observer. A directory that
+    leaves is work only for an observer that holds a schedule for each
+    directory. A strategy holds no state, so the provider and every runner share
+    one instance.
 
     Attributes:
         recursive: Whether one schedule of a watched directory covers the whole
@@ -280,21 +331,79 @@ class _Strategy(ABC):
     def _plan_tree(self, connection: "_Connection") -> list[tuple[str, str, bool]]:
         """Give the schedules of a watch of a directory that reports."""
 
-    @abstractmethod
-    def follows(self, connection: "_Connection") -> bool:
-        """Tell whether a change of a directory is work for the connection."""
+    def follows(self, connection: "_Connection", change: str) -> bool:
+        """Tell whether a change of a directory is work for the connection.
 
-    @abstractmethod
+        Args:
+            connection: The connection that the change is reported for.
+            change: `_ADDED` when a directory stands at a path, or `_REMOVED`
+                when a directory has left it.
+        """
+        # A watch of a file is served by the schedule of the directory that holds
+        # the file, and a watch that reports nothing has no report to lose, so a
+        # change of a directory is no work for either. A directory that left has
+        # its own report from the handler, and its schedules come off an observer
+        # that holds one for each directory; the one schedule of a tree observer
+        # ends by itself.
+        if connection.file_path is not None or connection.silent:
+            return False
+        return change == _ADDED or not self.recursive
+
     def follow(
         self, runner: "_Runner", observer: BaseObserver, command: "_Command"
     ) -> None:
         """Follow one change of a directory on the worker thread.
+
+        The caller gives only a change that `follows` accepts. A directory that
+        has gone out of the watch comes off the observer, with the directories
+        below it. A directory that stands in the watch is walked: each file
+        below it that the filter keeps is reported, and on an observer that
+        schedules each directory, each directory below it that the filter keeps
+        goes on the observer, before the walk lists the files of that directory.
+        The walk follows a symbolic link to a directory only where the provider,
+        not the observer, walks links, so it reports no file that the observer
+        does not watch. The observer dispatches the events it queued before the
+        end of a connection. A connection that has ended holds no schedule, so
+        the entry of a directory below it is `None` and its files have no
+        report.
 
         Args:
             runner: The runner that serves the request.
             observer: The observer of the runner.
             command: The request, with the connection and the directory.
         """
+        connection = command.connection
+        directory = command.path
+        if command.change == _REMOVED:
+            runner.stop_subtree(observer, directory)
+            return
+        if not os.path.isdir(directory):
+            # The directory is gone again, so there is nothing to walk. The
+            # event of its deletion came before this one or follows it, and that
+            # event has nothing to take off the observer or takes it off.
+            return
+        entry = connection.entry_of(directory)
+        if entry is None:
+            # The directory is outside the watch: no schedule of the connection
+            # stands at it or above it.
+            return
+        if directory != connection.root and _keeps(connection.keep, entry):
+            # The directory came to stand where it does as a whole, with the
+            # entries it holds, and the observer names no event for them.
+            arrived: list[str] = []
+            for path, below, is_directory in _watched_tree(
+                connection.root,
+                connection.keep,
+                inside=directory,
+                entry=entry,
+                files=True,
+                links=not self.follow_symlink,
+            ):
+                if not is_directory:
+                    arrived.append(below)
+                elif not self.recursive:
+                    runner.watch(observer, connection, path, below, self.recursive)
+            runner.report(connection, arrived)
 
 
 class _TreeStrategy(_Strategy):
@@ -303,7 +412,8 @@ class _TreeStrategy(_Strategy):
     The schedule of the watched directory covers the tree, so the filter stays a
     rule over the events: the observer gives the provider no directory that it
     can leave out. A new directory is covered already, and the stream of events
-    of a directory that is gone ends by itself, so nothing is followed.
+    of a directory that is gone ends by itself, so the provider schedules no
+    directory and takes none off.
     """
 
     recursive = True
@@ -311,14 +421,6 @@ class _TreeStrategy(_Strategy):
 
     def _plan_tree(self, connection: "_Connection") -> list[tuple[str, str, bool]]:
         return [(connection.root, "", True)]
-
-    def follows(self, connection: "_Connection") -> bool:
-        return False
-
-    def follow(
-        self, runner: "_Runner", observer: BaseObserver, command: "_Command"
-    ) -> None:
-        """Do nothing: the schedule of the watched directory covers the tree."""
 
 
 class _DirectoryStrategy(_Strategy):
@@ -336,57 +438,10 @@ class _DirectoryStrategy(_Strategy):
     def _plan_tree(self, connection: "_Connection") -> list[tuple[str, str, bool]]:
         return [
             (directory, entry, self.recursive)
-            for directory, entry in _watched_directories(
+            for directory, entry, _is_directory in _watched_tree(
                 connection.root, connection.keep
             )
         ]
-
-    def follows(self, connection: "_Connection") -> bool:
-        # A watch of a file is served by the schedule of the directory that holds
-        # the file, and the schedule of a watch that reports nothing has no report
-        # to lose, so a change of a directory is no work for either.
-        return connection.file_path is None and not connection.silent
-
-    def follow(
-        self, runner: "_Runner", observer: BaseObserver, command: "_Command"
-    ) -> None:
-        """Follow one change of a directory, and keep the schedules to the plan.
-
-        A directory the watch has to cover goes on the observer, and a directory
-        that has gone out of the watch comes off it. The runner is asked whether
-        the connection is live first, so the change of a connection that has
-        ended is no work: the observer dispatches the events it queued before the
-        end, and a directory of a connection that is gone has no reason to move
-        onto or off the observer.
-        """
-        connection = command.connection
-        if not self.follows(connection) or not runner.serves(connection):
-            return
-        directory = command.path
-        if command.change == _REMOVED:
-            runner.stop_subtree(observer, directory)
-            return
-        if not os.path.isdir(directory):
-            # The directory is gone again, so there is nothing to schedule. The
-            # event of its deletion came before this one or follows it, and that
-            # event has nothing to take off the observer or takes it off.
-            return
-        above = connection.schedules.get(os.path.dirname(directory))
-        if above is None:
-            # The directory that holds it left the watch, and took the schedules
-            # of the directories inside it with it.
-            return
-        entry = _join(above, os.path.basename(directory))
-        if directory != connection.root and _keeps(connection.keep, entry):
-            # The directory came to stand where it does as a whole, with the
-            # entries it holds, so the kept directories inside it go on the
-            # observer. A file that was written inside one of them before its
-            # schedule stood reports nothing: the report of its own first write
-            # follows, as the report of a file that is added.
-            for below, below_entry in _watched_directories(
-                connection.root, connection.keep, inside=directory, entry=entry
-            ):
-                runner.watch(observer, connection, below, below_entry, self.recursive)
 
 
 def _select_strategy(observer: type) -> _Strategy:
@@ -488,19 +543,24 @@ class _Dispatch(FileSystemEventHandler):
     handler runs no listener, reads no directory, moves no schedule, and holds
     no report: a listener runs only on the owner thread of the context, and the
     worker is the one thread that reads directories, moves schedules, and times
-    reports.
+    reports. A directory that arrives has files that the observer names with no
+    event, so the worker walks it and reports each file that the filter keeps.
 
     Every report names the changed file, in the form of the watch path: a watch
     of a directory reports the watch path with the path of the file below it,
-    and a watch of a file reports the watch path. An event of a directory
-    reports nothing, because it is not a change of a file. The filter decides
-    which events reach the watch: a change of a path the filter does not keep,
-    or of a path below a directory the filter does not keep, adds nothing,
+    and a watch of a file reports the watch path. A directory that leaves the
+    watch is the one change of a directory that reports: its report names the
+    directory, because its files are gone when the observer reports the event,
+    and a listener reads it as a change of each path at or below the directory.
+    No other event of a directory reports a change of its own. The filter
+    decides which events reach the watch: a change of a path the filter does not
+    keep, or of a path below a directory the filter does not keep, adds nothing,
     because `compile_filter` keeps a path only when it keeps each directory
-    above it. The filter is never applied to the watched path itself, so an
-    empty filter, which has rules for no path at all, reports nothing and
-    leaves the operating-system watch scheduled: a watch that gets no rule
-    reports no change.
+    above it.
+    The filter is never applied to the watched path itself, so an empty filter,
+    which has rules for no path at all, reports nothing and leaves the
+    operating-system watch scheduled: a watch that gets no rule reports no
+    change.
     """
 
     __slots__ = ("_connection", "_notify")
@@ -520,36 +580,55 @@ class _Dispatch(FileSystemEventHandler):
         self._notify = notify
 
     def dispatch(self, event: FileSystemEvent) -> None:
-        """Report a change of a file, if the event is one.
+        """Report the change that one event of the observer stands for, if any.
+
+        The rules, by the kind of event:
+
+        - **A file event.** A modification, a creation, or a deletion of a file
+          that the watch holds reports the path of the file. A move reports
+          each side that the watch holds: the source for the file that went
+          away, and the destination for the file that took its place. A
+          creation is a change because a file that appears has content that no
+          listener has read, and not every platform labels the first write of
+          a new file as a modification. A file that moves in from outside the
+          watch is a creation. A file that moves out is a deletion on an
+          observer that reports no destination for it.
+        - **A directory that leaves.** A deletion of a directory, or the source
+          of its move, reports one change that names the directory, when the
+          filter keeps the directory. An observer cannot tell a deletion from a
+          move out of the tree, so a deleted directory reports its path in
+          addition to the files that its deletion removed.
+        - **A directory that arrives.** A creation of a directory, or the
+          destination of its move, reports no change here. The observer names
+          no event for the files of the directory, so the worker walks the
+          directory and reports each file that the filter keeps.
+        - **Every other event.** An event that only opens, closes, or changes
+          the attributes of a file reports no change, and neither does any
+          other event of a directory. A synthetic event reports no change:
+          `watchdog` makes it from its own read of a directory, not from a
+          notification of the operating system, and the walk of an arriving
+          directory reports those files.
+
+        An event of a directory that arrives or leaves also changes which
+        directories the watch covers, and the worker follows that change.
 
         Args:
-            event: The event `watchdog` reported. A modification of a file that
-                the watch holds reports a change, and so does a deletion of
-                one, and a move: each side of a move that the watch holds
-                reports its own path, the source for the file that went away
-                and the destination for the file that took its place. A file
-                that moves out of the watched tree is a deletion on an
-                observer that reports no destination for it. A created or
-                closed event reports no change, because a file that is only
-                added or opened does not change, and a write reports its own
-                modification. A synthetic event reports no change either,
-                because it is the handler's guess about a rename it could not
-                pair, not a notification. An event of a directory reports no
-                change. It carries the change of which directories the watch
-                covers, which the worker follows.
+            event: The event that `watchdog` reported.
         """
         connection = self._connection
         if connection.silent or event.is_synthetic:
             return
         kind = event.event_type
         if event.is_directory:
+            if kind in _DIRECTORY_DEPARTURES:
+                self._report(_as_text(event.src_path), directory=True)
             if kind in _DIRECTORY_CHANGES:
                 self._hand_off_directory(kind, event)
             return
         if kind == "moved":
             self._report(_as_text(event.src_path))
             self._report(_as_text(event.dest_path))
-        elif kind == "modified" or kind == "deleted":
+        elif kind in _FILE_CHANGES:
             self._report(_as_text(event.src_path))
 
     def _hand_off_directory(self, kind: str, event: FileSystemEvent) -> None:
@@ -576,16 +655,19 @@ class _Dispatch(FileSystemEventHandler):
             if destination:
                 self._notify(self._connection, _ADDED, destination)
 
-    def _report(self, path: str) -> None:
-        """Hand the report of a change of the file at `path` to the worker.
+    def _report(self, path: str, directory: bool = False) -> None:
+        """Hand the report of a change of the file or directory at `path` to the worker.
 
-        Nothing is handed over when the watch does not hold the file: a file of
-        another entry of the directory of a watched file, a file outside the
-        watch, or a file that the filter does not keep.
+        Nothing is handed over when the watch does not hold the path: a file of
+        another entry of the directory of a watched file, a path outside the
+        watch, or a path that the filter does not keep. A watch of a file
+        reports no directory.
 
         Args:
             path: The path the observer named, in its resolved form. An empty
                 path is the side of a move that the observer could not name.
+            directory: Whether the path is a directory that left the watch. The
+                filter keeps a directory by its rule for directories.
         """
         connection = self._connection
         if not path:
@@ -594,13 +676,11 @@ class _Dispatch(FileSystemEventHandler):
             # A change of the watched file is a change of the watched path, and
             # no filter applies to it. Other events name another entry of the
             # directory that holds the watched file, so they change nothing.
-            if path == connection.file_path:
+            if not directory and path == connection.file_path:
                 self._notify(connection, _CHANGED, connection.watch_path)
             return
         entry = connection.entry_of(path)
-        if entry is None or (
-            connection.keep is not None and not connection.keep(entry, False)
-        ):
+        if entry is None or not _keeps(connection.keep, entry, directory):
             return
         self._notify(connection, _CHANGED, connection.report_path(entry))
 
@@ -652,17 +732,18 @@ class _Connection:
     abandoned: bool = False
 
     def entry_of(self, path: str) -> str | None:
-        """Give the entry of the file at `path`, or `None` when the watch has no
-        schedule above it.
+        """Give the entry of the file or directory at `path`, or `None` when the
+        watch has no schedule above it.
 
-        The entry is the path of the file below the watched directory, in the
-        form of a filter pattern, through the path by which the watch reached
-        the directory that holds the file. A directory that a symbolic link
-        leads to has the entry of the link, so a file inside its target has an
-        entry below the link.
+        The entry is the path below the watched directory, in the form of a
+        filter pattern, through the path by which the watch reached the
+        directory that holds `path`. A directory that a symbolic link leads to
+        has the entry of the link, so a file inside its target has an entry
+        below the link.
 
         Args:
-            path: The path of a file, in the resolved form an observer names.
+            path: The path of a file or directory, in the resolved form an
+                observer names.
         """
         names = [os.path.basename(path)]
         directory = os.path.dirname(path)
@@ -771,20 +852,56 @@ class WatchdogProvider(BaseProvider):
 
     A report names the file that changed. A watch of a directory reports the
     path of the changed file below it, written with the watch path as its
-    prefix, and a watch of a file reports its own path. A change of a directory
-    reports nothing: a new, moved, or deleted directory is not a change of a
-    file, and the files below a new directory report on their first write. A
-    rename gives one report for each side that the watch holds, so a rename
-    that replaces a file reports the path of that file. A deletion of a file
-    is a change of it, and so is a move of a file out of the watched tree, which
-    Linux and Windows report as a deletion. A watch path that goes through a
-    symbolic link reports paths through the same link. On an observer that
-    needs one watch for each directory, a symbolic link to a directory is
-    followed, and a change of a file inside its target reports the path through
-    the link. The provider reads the names of a directory in sorted order, so a
-    directory that two paths reach reports through the path that comes first. A
-    watched file that a symbolic link to a directory replaces reports its
-    removal, and such an observer then reports no change inside that directory.
+    prefix, and a watch of a file reports its own path. A file that appears is
+    a change of it, whether it is made at the path or moved there from outside
+    the watch, and so is a modification of a file. A change of only the
+    attributes of a file (its mode or its times) is not a change. A rename gives
+    one report for each side that the watch holds, so a rename that replaces a
+    file reports the path of that file. A deletion of a file is a change of it,
+    and so is a move of a file out of the watched tree, which Linux and Windows
+    report as a deletion.
+
+    A directory that leaves the watch, by a deletion, a move out of the watched
+    tree, or a rename inside it, is one change that names the directory, and a
+    listener reads it as a change of each path at or below the directory. The
+    files of the directory are gone when the observer reports the event, so the
+    provider cannot name them. The provider reports the directory when the
+    filter keeps it, so a directory that the filter keeps but that holds no kept
+    file also reports its path (the filter `["*.py"]` keeps the directory `sub`,
+    because a later pattern can lead below it). The observer cannot tell a
+    deletion from a move out of the tree, so a directory that is deleted with
+    its files reports its own path in addition to each file. A removed empty
+    directory reports its path too. On Windows the event of a removed path has
+    no type, so the filter tests the removed directory as a file. A directory
+    that only changes, and a watched directory that is itself deleted or moved,
+    report nothing.
+
+    A directory that arrives, by a creation, a move in from outside the watch,
+    or a rename inside it, reports each file below it that the filter keeps. The
+    observer names the directory and not its files, so the provider reads the
+    directory and reports the files that it finds, on every observer. It reads
+    only the kept part of the tree. A new directory with no kept file reports
+    nothing. On an observer that needs one watch for each directory, the same
+    read puts each kept directory on the observer before it lists the files of
+    that directory, so a file that is written in a new directory before its
+    watch stands is reported too. A tree that arrives directory by directory, as
+    an archive is extracted, starts one read for each directory that the
+    observer names, so the provider can read a subtree more than once and report
+    a file more than once. A report of a file that the read names, and a report
+    of an event of that file in the same short window, are one report.
+
+    A watch path that goes through a symbolic link reports paths through the
+    same link. On an observer that needs one watch for each directory, a
+    symbolic link to a directory is followed, and a change of a file inside its
+    target reports the path through the link. The provider reads the names of a
+    directory in sorted order, so a directory that two paths reach reports
+    through the path that comes first. A watched file that a symbolic link to a
+    directory replaces reports its removal, and such an observer then reports
+    no change inside that directory. An observer that watches a whole tree
+    reports what the operating system reports for that tree, and the provider
+    follows no link for it: a directory that arrives reports no file below a
+    symbolic link that it holds, and a change inside a link target outside the
+    tree reports nothing.
 
     A failure of a schedule reaches the `error` listeners of its watch. An
     emitter failure that `watchdog` does not raise cannot reach them: the
@@ -915,7 +1032,7 @@ class WatchdogProvider(BaseProvider):
         """
         if kind == _CHANGED:
             command = _Command(connection, kind=_CHANGED, path=path, at=self._clock())
-        elif self._strategy.follows(connection):
+        elif self._strategy.follows(connection, kind):
             command = _Command(
                 connection,
                 kind=_DIRECTORY,
@@ -1131,6 +1248,25 @@ class _Runner:
             self._strategy.follow(self, observer, command)
         else:
             self._connect(observer, command.connection)
+
+    def report(self, connection: _Connection, entries: list[str]) -> None:
+        """Hold one report for each file that a walk found, as for an event.
+
+        The walk names a file that an event can name too, so the report goes
+        through the same window and gives one report for both.
+
+        Args:
+            connection: The connection that holds the files.
+            entries: The entry of each file, below the watched directory.
+        """
+        if not entries:
+            return
+        now = self._clock()
+        # The reports due before the walk are sent first, so a file that the walk
+        # names after the window of an earlier event opens a window of its own.
+        self._fire(now)
+        for entry in entries:
+            self._window.request(connection, connection.report_path(entry), now)
 
     def _fire(self, now: float) -> None:
         """Carry each report that is due at `now` to the owner thread."""

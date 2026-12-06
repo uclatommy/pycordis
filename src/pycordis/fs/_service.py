@@ -39,17 +39,27 @@ class FsProvider(Protocol):
 
         The provider reports the first `ready` when the initial scan of the
         location is done, and reports a `change` for every file that is
-        modified, replaced, or deleted at or below the location. A `change`
-        names the changed file: the location itself when the location is a
-        file, and otherwise the path of the file below the location, written
-        with the location as its prefix. The report of a file that a move took
-        away and the report of the file that took its place are two changes,
-        one for each side that the watch holds. A change of a directory, and
-        the creation of a file, are not changes. The provider applies the
-        filter of `options` to the files below a watched directory, and never
-        to the location. It reports nothing after the disposer runs. When this
-        method raises, or returns a value that is not callable, the service
-        closes the sink of the call and does not connect the provider.
+        modified, replaced, deleted, or made to appear at or below the
+        location, whether the file is created there or moved in from outside
+        the watch. A `change` names the changed file: the location itself when
+        the location is a file, and otherwise the path of the file below the
+        location, written with the location as its prefix. The report of a
+        file that a move took away and the report of the file that took its
+        place are two changes, one for each side that the watch holds. A
+        directory that leaves the location, by a deletion or a move, is one
+        `change` that names the directory, because its files are gone when the
+        provider learns of it. A listener reads the change of a directory as a
+        change of each path at or below it, also when the filter keeps no file
+        below the directory. A change of only the attributes of a file is not
+        a change, and neither is a change of a directory that stays. A file
+        that a directory brings into the location, by a move or a rename of
+        the directory, or that is written in a directory that has just been
+        made, is a file that appears: a `change` names the file. A watch of a
+        file reports only its own path. The provider applies the filter of
+        `options` to the files and directories below a watched directory, and
+        never to the location. It reports nothing after the disposer runs.
+        When this method raises, or returns a value that is not callable, the
+        service closes the sink of the call and does not connect the provider.
 
         Args:
             sink: The event entry point of this connection. It is closed
