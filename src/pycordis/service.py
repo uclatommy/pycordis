@@ -1,5 +1,11 @@
 """The `Service` base class.
 
+The most common plugin provides one object for other plugins to use: a database
+connection, a settings store, a command list. Such an object needs to be provided
+under a name when the plugin loads, removed when it unloads, and to act for the
+plugin that calls it, so that what it registers for a caller leaves with that caller.
+`Service` does all three, so a plugin author writes an ordinary class.
+
 A service is an object that a component provides to other components under a name.
 Subclass `Service` and call its constructor with the context of the component. The
 constructor provides the object under the service name, so a class that has `Service` as
@@ -17,6 +23,10 @@ if TYPE_CHECKING:
 
 class Service[T]:
     """A component class that provides itself as a named service.
+
+    Subclass it for a plugin whose purpose is to give an object to other plugins. Set
+    `provide` to the service name, load the class with `Context.use`, and other
+    plugins read the instance with `ctx[name]` after they inject the name.
 
     The constructor calls `ctx.provide(name, self)`. When a fiber loads the class as a
     component, the fiber then runs `cordis_init` if the subclass defines it, and a

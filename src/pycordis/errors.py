@@ -1,5 +1,13 @@
 """Errors and call-site notes.
 
+pycordis separates two kinds of mistakes. A caller that breaks a rule of the runtime,
+such as a call from the wrong thread or a second provider for one service, gets a
+`CordisError`. A component that gets a config it cannot use gets a `ValidationError`,
+which lists every problem at once. Both must stay readable when they happen in a
+scheduled step, long after the call that caused them returned: by then the traceback
+shows the scheduler, not the plugin. `CallSite` keeps the stack of the original call,
+so the error can name the plugin code that started the work.
+
 Start with `CordisError`, the exception that pycordis raises for a rule violation, and
 `ValidationError`, which reports an invalid component config. `CallSite` records where
 a call came from, so that an error raised later, from a scheduled task, can name the
@@ -15,6 +23,9 @@ from types import CodeType
 class CordisError(Exception):
     """Raised when a caller breaks a pycordis rule.
 
+    Catch it to tell a misuse of the runtime apart from a failure of plugin code. A
+    fiber whose setup raises it goes to `FAILED`, with the error in `Fiber.error`.
+
     The message states the broken rule. Errors from invalid input use `TypeError` or
     `ValueError` instead.
     """
@@ -23,6 +34,12 @@ class CordisError(Exception):
 @dataclass(frozen=True, slots=True)
 class Issue:
     """One reason that a config is invalid.
+
+    A config often has more than one problem, and a user fixes them faster when they
+    see all of them, each with its place in the config. pycordis turns the errors of a
+    component's `Config` validator into a list of issues (from a validator with an
+    `errors()` method, such as a pydantic model, one issue per error), and the loader
+    reports invalid entry options the same way.
 
     Attributes:
         message: What is wrong.
@@ -36,6 +53,9 @@ class Issue:
 
 class ValidationError(TypeError):
     """Raised when the config of a component does not pass the component's `Config`.
+
+    It collects every `Issue` in one error, so a host can show the user the whole list.
+    It is a `TypeError`, because an invalid config is an invalid argument.
 
     The message lists each issue on its own line, with the path of the invalid value.
 

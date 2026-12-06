@@ -36,6 +36,12 @@ class LoaderConfig:
 class Loader(EntryTree, Service):
     """The service that keeps a tree of plugin entries and loads their components.
 
+    Many hosts keep their plugin list as data: a settings file that a user edits, or
+    a list that a settings screen changes. Without the loader, such a host must
+    compare each new list with the running plugins, and call `use`, `dispose`, and
+    `update` for every difference, in the right order. The loader does that
+    comparison. The host gives it the list, and changes entries one at a time.
+
     A host whose plugin set comes from data gives the loader a list of entry
     options, and the loader makes the `use`, `dispose`, and `update` calls. Each entry
     is a component name, a config, and options (see `EntryOptions`). The loader owns

@@ -1,8 +1,23 @@
-"""Contexts.
+"""The context: the object through which a plugin acts.
 
-A `Context` is the handle through which code registers effects. Derived contexts share
-the fiber and the scheduler of their parent, and carry their own isolation, intercept,
-and meta tables. Start with `Context(scheduler)` to create a root context.
+Every component receives a `Context` as its first argument, and does all of its work
+through it: it registers effects (`effect`), provides and reads services (`provide`,
+`ctx[key]`, `get`), listens to and dispatches events (`on`, `emit`), and starts child
+components (`use`, `inject`). pycordis gives each component a context of its own, in
+place of global functions, for one reason: each call then names the fiber that owns
+its result. The fiber reverts the result when the component leaves, and pycordis
+checks each service read against the services that the component declared.
+
+A context also carries settings for the code that runs below it, with no global
+state. `isolate` gives a part of the program its own provider of a service name,
+`intercept` passes a configuration to a service for that part, and `extend` adds
+metadata. Each call returns a new child context and leaves its parent unchanged, so a
+setting reaches only the components that the child context starts.
+
+Derived contexts share the fiber and the scheduler of their parent, and carry their
+own isolation, intercept, and meta tables. Start with `Context(scheduler)` to create a
+root context. `restrict` gives a component a context that admits only the services
+that the host names.
 """
 
 import inspect
@@ -58,6 +73,11 @@ def _run_update_hooks(fiber: Fiber, config: object, next_: Callable[[], Any]) ->
 class InterceptLink(Mapping[str, object]):
     """A layer that reads the intercept configurations of another context.
 
+    A context normally takes its intercept configurations from its parent when it is
+    created, and keeps them. A component that a host moves to another parent while
+    it runs must take the configurations of the new parent, without a restart. The
+    loader uses a link for this when an entry moves from one group to another.
+
     `Context.intercept_through` makes a context whose intercept layers are those of
     `target`. The link reads `target` on each lookup, so assigning a new `target`
     changes what that context and every context that derives from it see. A host that
@@ -85,6 +105,12 @@ class InterceptLink(Mapping[str, object]):
 @dataclass(frozen=True, slots=True)
 class Rule:
     """Which service names one dimension of a `restrict` call admits.
+
+    `restrict` limits the services that a component can use and provide, so that a
+    plugin that reaches for an undeclared service fails at once, with a clear error.
+    A `Rule` is the record of one such limit. You do not create it: you meet it in
+    the error of a fiber that a restriction stopped, where it names the rule that
+    rejected the key.
 
     A `restrict` call builds one `Rule` for inject keys and reads, and one `Rule` for
     provide keys. A name passes the rule when it is in `names`, or starts with one of
@@ -121,6 +147,10 @@ class Rule:
 class Restriction:
     """One `restrict` call's rules, carried in a context's restriction chain.
 
+    Restrictions stack: a host can restrict a context, and code that runs in it can
+    restrict its own children further, but never widen what it got. Each `restrict`
+    call adds one `Restriction` to the chain of the contexts that derive from it.
+
     A context admits a key only when every `Restriction` in its chain admits it (see
     `restrict`).
 
@@ -134,7 +164,13 @@ class Restriction:
 
 
 class Context:
-    """The place from which code registers effects.
+    """The object through which a component acts: its effects, services, and events.
+
+    A host creates one root context with `Context(scheduler)` and loads its plugins
+    with `use`. Each component that runs then receives a context of its own, bound to
+    its fiber: everything that the component registers through that context belongs
+    to the fiber, and the fiber reverts it when the component unloads. This is how
+    pycordis cleans up after a plugin with no cleanup code in the plugin.
 
     A root context owns the root fiber. `extend`, `isolate`, and `intercept` return new
     contexts that point to their parent: the parent does not change, and a table
@@ -935,6 +971,12 @@ def _cross_member(
 
 class ContextView:
     """The context that a restricted component holds in place of a `Context`.
+
+    A restricted component must not reach past its limits through the objects that
+    it holds. A real `Context` gives the root, the registry, and every service, so a
+    restricted component gets this view: it forwards the members that are safe, and
+    checks or blocks the others. Code that runs under `restrict` uses it as it uses a
+    `Context`; the host never needs to create one.
 
     `Context.cordis_expose` gives a view for each context that the component owns (see
     `restrict`). The view forwards the members of `Context` that `ContextView.members`

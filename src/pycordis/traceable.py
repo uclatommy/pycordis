@@ -1,5 +1,16 @@
 """Traceable views: one service object, seen from the context that uses it.
 
+One plugin provides a service, and many other plugins call it. When the service does
+something for a caller, such as adding a listener, starting a timer, or registering a
+command, that effect must belong to the caller: when the caller unloads, its effects
+must go, but the service and the effects of other callers must stay. The service
+itself holds only the context of the plugin that provides it, so it cannot know the
+caller. pycordis solves this with a view: each plugin that reads a service gets the
+same object seen through its own context, and an effect that the service registers
+through the view belongs to the fiber of the reader. `Service` subclasses get this
+with no extra code; this module is for objects that are not a `Service`, and for
+restricted components, which must see only views of what they reach.
+
 A service holds the context of the component that defines it (the *def site*). Code
 that reads the service through another context (the *use site*) gets a view of the
 service instead of the service itself. The def site decides which providers the
@@ -70,6 +81,11 @@ _PASS_NAMES = ("cordis_original", "__class__")
 class Tracker:
     """How an object takes part in traceable views.
 
+    A view must know which attribute of the object holds its context, so that it can
+    give the reader's context in its place. `Service` declares a tracker for its
+    subclasses. Declare one yourself for another object that holds a context and that
+    other plugins read as a service.
+
     Set an instance of this class as the `cordis_tracker` attribute of an object that
     holds a context.
 
@@ -98,6 +114,11 @@ class Tracker:
 
 class Hidden:
     """The value that a restricted component gets in place of an object it cannot use.
+
+    A restricted component must not use some objects that reach it, such as another
+    plugin's context. To raise the moment such an object reaches the component would
+    break code that only passes the value on, such as event dispatch. A `Hidden` takes
+    the object's place, and raises only when the component tries to use it.
 
     A read or write of an attribute, a call, iteration, and indexing raise
     `CordisError` that names the type of the hidden object. A listener that receives a
@@ -493,6 +514,11 @@ def _receive(scope: "Context", value: Any) -> Any:
 class Exposure:
     """How a class gives itself to a restricted component.
 
+    An object of a type that the boundary does not know reaches a restricted
+    component unchanged, with all the authority that the object has. A class whose
+    instances can reach restricted components declares an `Exposure` to decide what
+    those components see: which members are hidden, and which pass unchanged.
+
     Set an instance as the `cordis_expose` attribute of a class. `expose` calls the
     instance with the object and the receiving context, and the result is what the
     restricted component gets in place of the object.
@@ -879,6 +905,10 @@ class _Forwarder:
 class TraceableView(_Forwarder):
     """The view of an object for one use-site context.
 
+    This is what `ctx[name]` gives for a `Service`: the service seen through the
+    reader's context, so that what the service does for the reader belongs to the
+    reader's fiber (see the module description).
+
     Create a view with `get_traceable`. A view is not a copy: it reads and writes the
     attributes of the original object, which `cordis_original` gives.
     `isinstance(view, cls)` follows the original object, but `type(view)` is the view
@@ -952,6 +982,9 @@ class TraceableView(_Forwarder):
 
 class CallableTraceableView(TraceableView):
     """The view of a callable object.
+
+    A service that is called like a function stays callable through its view, and
+    the call acts for the reader as a method call does.
 
     A call runs the `cordis_invoke` hook of the object with a `self` as a method gets,
     or calls the object when it has no hook.
@@ -1182,6 +1215,11 @@ def realm_filter(scope: "Context", this: object) -> object:
 
 class Overlay:
     """The `self` of a method that a service adds to another object.
+
+    `Context.mixin` lets a service add its methods to the context, such as
+    `ctx["timeout"]` from the timer service. Such a method needs the state of the
+    service, but the state that it stores belongs to the object that it extends.
+    `Overlay` gives the method a `self` that reads from both.
 
     Reads give the attributes of `service` first, and then those of `receiver`. A write
     to a property of the service class runs its setter with this object as `self`;

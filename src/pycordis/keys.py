@@ -1,5 +1,12 @@
 """Typed service keys.
 
+A service is found by its name, a `str`. A string says nothing about the type of the
+value, so a type checker cannot see that a plugin provides a value of the wrong type,
+or uses the value as the wrong type. A `Key[T]` is a name that also carries the type:
+`ctx.provide(key, value)` checks that `value` is a `T`, and `ctx.get(key)` gives a
+`T | None`. Define a key once, next to the service, and import it where the service is
+used. `ctx[key]` is not typed: use `get` where the type matters.
+
 `Key[T]` names a service and carries the type of its value. Every pycordis function
 that takes a key also takes the plain `str` name.
 """
@@ -7,6 +14,9 @@ that takes a key also takes the plain `str` name.
 
 class Key[T]:
     """The name of a service whose value has type `T`.
+
+    Use a key in place of a `str` name so that a type checker can check the code that
+    provides and reads the service (see the module description).
 
     A `Key` equals its name and has the hash of its name, so `Key("db")` and `"db"`
     select the same service.

@@ -1,5 +1,11 @@
 """Components and the registry that runs them.
 
+A plugin is ordinary Python: a function, a class, or an object. To let pycordis start
+it, stop it, and restart it, the plugin tells pycordis two things: how to run it, and
+which services it needs before it can run. Such a plugin is a *component*. pycordis
+then decides when the component runs, so a plugin never checks by hand whether a
+service is there yet, and the host never orders its plugins by hand.
+
 A component is the unit that a context loads with `Context.use`: a function, a class,
 or an object with an `apply` method. Each component runs in its own fiber. A component
 declares the services that it needs in its `inject` attribute, and the fiber loads when
@@ -36,7 +42,12 @@ if TYPE_CHECKING:
 
 
 class Applicable(Protocol):
-    """An object that a context can load: it has an `apply` method."""
+    """An object that a context can load: it has an `apply` method.
+
+    Use this form when a component needs state of its own before it runs, such as an
+    object that a factory built with its settings. A function or a class is a
+    component as it is; an object becomes one through `apply`.
+    """
 
     def apply(self, ctx: "Context", config: Any) -> Any:
         """Run the component with its context and config."""
@@ -56,6 +67,12 @@ _UNNAMED = ("apply", "<lambda>")
 @dataclass(eq=False, slots=True)
 class Runtime:
     """The record that all fibers of one component share.
+
+    One component can run in more than one fiber, for example two copies of one
+    plugin with different configs. The registry keeps one `Runtime` for each component
+    that runs, so a host can find every running copy of a component, and so a reload
+    can move all of them to new code at once. A host reads it through `Fiber.runtime`
+    or `RegistryService.get`.
 
     Attributes:
         name: The name of the component, or `None`.
@@ -156,6 +173,11 @@ def _name_of(component: object) -> str | None:
 
 class RegistryService:
     """Records the components of a root context and runs them in fibers.
+
+    Each root context has one registry, as `Context.registry`. It is the one place
+    that knows which components run, so a host can list them, and a reload tool can
+    move every fiber of a component to new code (`replace`) while the fibers keep
+    their place in the tree. A component does not call it directly.
 
     Use `Context.use` and `Context.inject` to load a component. The registry keeps one
     `Runtime` for each component that has a live fiber, and drops it with its last

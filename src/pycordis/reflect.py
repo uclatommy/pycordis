@@ -1,4 +1,10 @@
-"""Services and accessors.
+"""Services and accessors: how plugins find the objects that other plugins provide.
+
+Plugins work together by sharing objects. A database plugin provides a connection, and
+a report plugin uses it. The two plugins must not import each other: each can be
+missing, can load in any order, and can be replaced while the other runs. So a plugin
+provides an object under a name (`Context.provide`), and another plugin reads it by
+that name (`ctx[key]`). This module decides what each read gives.
 
 A service is a named value that one fiber provides and other code reads through a
 context. This module implements the lookup rules: which provider a context sees (its
@@ -7,7 +13,13 @@ realm), when a provider is visible, and which fiber may change the value. Start 
 that stores the providers.
 
 A realm is the identity that groups the contexts that share one provider of a service
-name. `Context.isolate` gives a context its own realm for a name.
+name. `Context.isolate` gives a context its own realm for a name, so that two parts of
+a program can each have their own provider of the same service, for example one
+database per workspace.
+
+An accessor is a computed service name: `ctx[key]` calls a function in place of
+reading a stored value. `Context.mixin` uses accessors to give the methods of a
+service as names of the context, such as `ctx["timeout"]` for the timer service.
 """
 
 import functools
@@ -36,6 +48,11 @@ if TYPE_CHECKING:
 class Accessor:
     """A property that a function computes.
 
+    A service sometimes gives a value that is better read as a name of the context
+    than as an attribute of the service, such as `ctx["timeout"]` in place of
+    `ctx["timer"].timeout`. `Context.accessor` and `Context.mixin` register an
+    `Accessor` for this, and `ctx[key]` then calls its `get` function.
+
     Attributes:
         get: Called with the context that is read and the receiver. It gives the value.
             The receiver is the traceable view through which an associated access
@@ -57,6 +74,13 @@ class Accessor:
 @dataclass(eq=False, slots=True)
 class Impl:
     """One provider of a service.
+
+    pycordis must know more about a provider than its value: which fiber provides it,
+    in which realm, and which fibers use it, so that the provider waits for its users
+    to unload before it goes. This record holds that. A host meets it in
+    `Fiber.provisions`, the services that a fiber provides, and in `Fiber.committed`,
+    the providers that a fiber loaded against. The `uid` tells two provisions of the
+    same name apart, so a host can see that a provider was replaced.
 
     Attributes:
         uid: The number of the provider. A new provision gets a new number.
@@ -89,6 +113,11 @@ class Impl:
 @dataclass(frozen=True, slots=True)
 class Located:
     """The result of `locate`: a fiber admits the access.
+
+    A component can read only the services that its fiber, or an ancestor fiber,
+    declares or provides. `locate` finds the fiber that allows a read, and this record
+    gives that fiber and the provider that it loaded against. Code that builds its own
+    service lookup uses it; a component reads services with `ctx[key]`.
 
     Attributes:
         impl: The provider that the access reaches, or `None` when the fiber that
@@ -175,6 +204,14 @@ class _Filter:
 
 class ReflectService:
     """Stores the providers and the accessors of a root context.
+
+    Each root context has one `ReflectService`, as `Context.reflect`. It is the one
+    place that knows every provider, so it can tell each fiber when a service that it
+    injects appears, changes, or goes, and keep a provider in place until the fibers
+    that use it have unloaded. A component does not call it: it uses
+    `Context.provide`, `Context.get`, and `ctx[key]`, which call it. A host can call
+    it for lookups that a component context does not allow, such as
+    `ctx.reflect.get(ctx, key)` with no inject check.
 
     Use the methods of `Context`. Every method takes the context that makes the call:
     its realms select the provider, and its fiber owns the effects that the call

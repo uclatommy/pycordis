@@ -1,5 +1,12 @@
 """Logging for fibers and components, on top of the standard `logging` module.
 
+In a program with many plugins, a log message is useful only when it says which plugin
+wrote it. Many plugins also run more than one copy, and a host can run more than one
+root context in one process. This module gives each plugin a logger that is named
+after its component and that records its fiber, so a host can filter, show, or keep the
+messages of one plugin or of one root context. It does this inside the standard
+`logging` module, so the host keeps its usual setup.
+
 Every message goes through a standard logger named `pycordis.<name>`, so a host
 configures levels, handlers, and formatters with `logging` as it does for any other
 library. A `Logger` adds the fiber that logs to each record, and `LoggerService` selects
@@ -78,6 +85,9 @@ def colorize(value: object, code: int | None) -> str:
 
 class ColorFormatter(logging.Formatter):
     """A `logging.Formatter` that can color the logger name.
+
+    With many plugins writing to one terminal, a stable color for each logger name
+    makes the lines of one plugin easy to follow. A host adds it to its own handler.
 
     The format string can use `%(colored_name)s`, which is the logger name in the
     color that `color_code` gives it. Everything else is the behavior of
@@ -160,6 +170,9 @@ class _RootFilter(logging.Filter):
 class Logger(logging.LoggerAdapter[logging.Logger]):
     """A standard logger that records which fiber logs.
 
+    Get one from `ctx.logger` or `ctx.logger(name)` in a component, in place of
+    `logging.getLogger`, so that each message can be traced to its plugin.
+
     It has the methods of `logging.LoggerAdapter`. Each record carries the fiber as the
     attribute `cordis_fiber`, which `LoggerService.exporter` uses to select the records
     of one root context.
@@ -207,6 +220,9 @@ class Logger(logging.LoggerAdapter[logging.Logger]):
 class LoggerIntercept(TypedDict, total=False):
     """The intercept configuration of the logger service.
 
+    Use it to give every component below a context one logger name, for example the
+    name of the plugin group, in place of the name of each component.
+
     Attributes:
         name: The logger name that a call without a name uses.
     """
@@ -216,6 +232,10 @@ class LoggerIntercept(TypedDict, total=False):
 
 class LoggerService(Service[LoggerIntercept]):
     """The logging service of a root context. Read it as `Context.logger`.
+
+    It gives each caller a `Logger` with the right name and fiber, with no setup in
+    the component, and keeps the recent records of its root context for a host that
+    shows them, for example in a plugin status panel.
 
     Call it to get a `Logger`, or call `debug`, `info`, `warning`, and `error` on it
     directly. The name of the logger is, in this order: the argument, the `name` of an

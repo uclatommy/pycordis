@@ -241,6 +241,10 @@ def is_outer(fiber: Fiber) -> bool:
 class Entry:
     """One node of an `EntryTree`: its options and the fiber of its component.
 
+    An entry connects one item of the plugin list to the plugin that runs for it. A
+    host reads it to show the status of a plugin next to its settings, through
+    `Entry.inner_fiber`.
+
     The tree creates and owns its entries. A host reads them through `EntryTree.resolve`
     and `EntryTree.entries`, and changes them with the tree methods `create`, `update`,
     and `remove`.

@@ -17,6 +17,11 @@ logger = logging.getLogger(__name__)
 type ModuleGraph = Callable[[ModuleType], Collection[str] | None]
 """A function that gives the names of the modules that a loaded module imports.
 
+A module that imports a changed module must load again too, or it keeps the old code.
+`Hmr` follows these imports to find every module that a change affects. The default,
+`source_graph`, reads the imports from the source files; a host with its own module
+system can give its own function.
+
 It returns `None` for a module that is outside the graph. A module outside the graph
 never reloads. A module inside the graph with no imports gives an empty collection.
 """
@@ -161,6 +166,9 @@ _UNREADABLE: Any = object()
 
 class EdgeCache:
     """The imports of each loaded module, as they were when the module was first seen.
+
+    `Hmr` keeps its own cache. Use this class when you load modules yourself with the
+    graph helpers and need the same answer: which modules a change affects.
 
     A file that changed holds the new source, so the old imports of a loaded module
     cannot come from its file. The cache reads the edges of a module once, with the

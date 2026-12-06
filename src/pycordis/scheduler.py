@@ -1,4 +1,17 @@
-"""Schedulers and tasks.
+"""Schedulers and tasks: how pycordis runs its work inside the host's own loop.
+
+Loading and unloading plugins takes many small steps, and some of them wait: for a
+provider to go, for a disposer that finishes later, for work on another thread. Most
+Python libraries do such waiting with `asyncio`, but then the library owns the event
+loop and the thread. A host such as a game, a GUI application, or a tool embedded in
+another program already has its own loop, and often its own rules for the main
+thread. pycordis therefore runs no loop of its own. It puts its work in a queue, and
+the host decides when that work runs: at once (`ImmediateScheduler`), or a bounded
+amount in each frame (`FramePumpScheduler`).
+
+All work of one root context runs on one thread, the owner thread, so the code that
+pycordis calls needs no locks for pycordis state. Other threads hand work to it with
+`Scheduler.submit`.
 
 A scheduler runs the work of one root context on its owner thread. A task is a
 coroutine that a scheduler drives step by step: it runs until it awaits a `Deferred`,
@@ -46,7 +59,11 @@ class _Step:
 
 
 class StepKind(Enum):
-    """The way a step began."""
+    """The way a step began.
+
+    A step report gives it, so a host that looks for slow work can tell a lifecycle
+    task (`START`, `RESUME`) from work that another thread handed over (`SUBMITTED`).
+    """
 
     START = "start"
     """The first step of a task."""
@@ -61,6 +78,9 @@ class StepKind(Enum):
 @dataclass(frozen=True, slots=True)
 class StepOwner:
     """A read-only record of the fiber that owns a step.
+
+    It tells a host which plugin did the work of a step, for example to name the
+    plugin that makes a frame slow.
 
     The record holds no fiber, so an observer that keeps it gains no authority over the
     fiber. A host that needs the fiber finds it by `uid` in its own fiber tree.
@@ -78,6 +98,10 @@ class StepOwner:
 @dataclass(frozen=True, slots=True)
 class StepReport:
     """The measurement of one scheduler step, as `observe_steps` delivers it.
+
+    A host that runs plugin work inside its frame loop must find the plugin that
+    takes too long. `observe_steps` gives one report for each step: how long it took,
+    which fiber and effect owned it, and whether it raised.
 
     A report holds no fiber, so a callback can keep it.
 
@@ -101,6 +125,11 @@ class StepReport:
 
 class Scheduler(ABC):
     """Runs work on the owner thread, one step at a time.
+
+    The scheduler is the connection between pycordis and the host's own loop: pycordis
+    gives it work, and the host decides when the work runs. Each root context has one,
+    passed to `Context(scheduler)`. Pick `ImmediateScheduler` or `FramePumpScheduler`;
+    subclass `Scheduler` only to fit another kind of loop.
 
     A host selects the scheduler when it creates the root context. A subclass
     implements `submit`; the base class keeps the parked tasks and the owner thread.
@@ -242,6 +271,10 @@ class Scheduler(ABC):
 class ImmediateScheduler(Scheduler):
     """A scheduler that runs ready work when the outermost call returns.
 
+    Pick it for tests, scripts, and servers with no frame loop. A call such as
+    `ctx.use` or `fiber.dispose` returns only after the work that it started has run,
+    so the next line of code sees the result.
+
     Submitted work runs at once when the owner thread is idle, so a top-level call
     returns after all work that it started has run. Work that is submitted while
     other work runs waits in a queue and runs in the same drain. Work that other
@@ -381,6 +414,10 @@ class ImmediateScheduler(Scheduler):
 
 class FramePumpScheduler(Scheduler):
     """A scheduler that a host with a frame loop drives with `pump`.
+
+    Pick it for a game, a GUI application, or any host that must draw frames on time.
+    The work of a plugin load or reload runs in bounded slices, one slice per frame,
+    so that a large change never freezes the program.
 
     Submitted work waits in a queue. `pump` runs a bounded number of steps, for a
     bounded time, or both, and never blocks, so a host calls it once per frame without a

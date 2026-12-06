@@ -1,15 +1,33 @@
-"""Timers that belong to the plugin that starts them.
+"""Run code later, or at regular intervals, from inside a plugin.
 
-A timer that a plugin starts and does not stop runs after the plugin unloads. The timer
-service avoids this: each timer is an effect of the fiber that starts it, so the fiber
-reverts the timer when it unloads (see the user guide). The service reads the time from
-a `Clock`, which the host provides as the service `clock`. A change of the clock reloads
-the timer service and every plugin that injects `timer`, so no timer runs on an old
-clock.
+Plugins often need to wait. Some examples: save a file a moment after the last
+keystroke, poll a device every second, or stop waiting for a reply after a timeout.
+Python's own tools for this, such as `threading.Timer` and `sched`, do not fit a
+pycordis plugin, for two reasons:
 
-Start with `TimerService`, and give the host a clock: `ManualClock` for tests and for a
-host with a frame loop, or `ThreadingClock` for a headless host. This module is not
-imported by `pycordis`: import it when you need it.
+- They run the callback on another thread. pycordis code can run only on the owner
+  thread of its root context.
+- They keep running after the plugin unloads. So a plugin that was reloaded or disabled
+  still gets callbacks from its old version.
+
+The timer service fixes both. A plugin that injects `timer` gets `timeout`, `interval`,
+`sleep`, `ticks`, `debounce`, and `throttle`. Each one runs its callback on the owner
+thread, and each one is an effect of the plugin's fiber, so the fiber reverts the timer
+when it unloads (see the user guide). The `hmr` file watch uses the same service to
+wait until a burst of file changes is over.
+
+The host decides where the time comes from, by providing a `Clock` as the service
+`clock`:
+
+- `ManualClock` moves only when the host tells it to. Use it in tests, where time then
+  needs no real waiting, and in a host that already has a frame loop.
+- `ThreadingClock` follows real time, for a headless host with no frame loop.
+
+A change of the clock reloads the timer service and every plugin that injects `timer`,
+so no timer runs on an old clock.
+
+Start with `TimerService`, and give the host a clock. This module is not imported by
+`pycordis`: import it when you need it.
 
 Examples:
     ```python
@@ -64,6 +82,10 @@ type Cancel = Callable[[], None]
 
 class Clock(Protocol):
     """The source of time for the timer service.
+
+    The timer service does not read the system time itself. A host gives it a clock,
+    so that a test can move time by hand and a host with a frame loop can keep timers
+    in step with its frames. Implement this protocol only for another source of time.
 
     A host provides a clock as the service `clock` (see `CLOCK`). `ManualClock` and
     `ThreadingClock` implement it.
@@ -296,6 +318,11 @@ def _run_logged(fiber: "Fiber", label: str, call: Callable[[], object]) -> None:
 class Scheduled[**P]:
     """A function that the timer service calls later, and that a fiber disposes.
 
+    Some events come in bursts, such as keystrokes or file changes, and the work that
+    they start should run once for the burst, not once for each event. A `Scheduled`
+    function delays or limits its calls for that: `debounce` runs it after the burst
+    ends, and `throttle` runs it at most once in each period.
+
     `TimerService.throttle` and `TimerService.debounce` return it. A call of the object
     cancels the pending call of the earlier call and then schedules its own call. After
     `dispose`, or after the fiber unloads, a call does nothing.
@@ -345,6 +372,9 @@ class Scheduled[**P]:
 
 class Ticks:
     """An async iterator that gives one item for each tick of a timer.
+
+    Use it for a loop that does work at a fixed rate in an async effect, such as
+    polling, written as `async for` in place of a callback.
 
     `TimerService.ticks` returns it. A task reads it with `async for`, or with
     `await ticks.__anext__()`. Each read waits for one tick, and a tick resolves the
@@ -448,6 +478,10 @@ class Ticks:
 
 class TimerService(Service):
     """The timers of a plugin, as effects of its fiber.
+
+    Load it once, usually on the root context, after the host provides a clock.
+    Plugins then inject `timer` and use its methods; see the module description for
+    why the timers of a plugin must come from this service.
 
     The service has the name `timer` and injects the service `clock` (see `CLOCK`). A
     plugin that injects `timer` reads the timer methods as `ctx["timeout"]` and so on.

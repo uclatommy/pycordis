@@ -1,5 +1,13 @@
 """Ordered collections of revertible registrations.
 
+A service that lets plugins register things, such as handlers, commands, or menu
+items, must also let each plugin remove its registration when the plugin unloads.
+Plugins unload in any order, so a registration must be removable by itself, without
+an index that changes when other entries go. `DisposableList` gives each registration
+a function that removes exactly that entry; a plugin registers the function as the
+inverse of an effect, and the entry leaves with the plugin. pycordis uses the same
+collection for the fibers of a component.
+
 `DisposableList` is the collection to use for registrations such as event listeners,
 where each registration returns a function that removes it.
 """
@@ -10,6 +18,10 @@ from itertools import count
 
 class DisposableList[T]:
     """An ordered collection of registrations, each removed by its own disposer.
+
+    Use it inside a service to hold what plugins register with it. Return the
+    function that `push` or `unshift` gives from the setup of an effect, so that the
+    entry is removed when the registering plugin unloads.
 
     Use `push` to add a registration after the others and `unshift` to add it before
     them. Iteration gives the `unshift` entries newest first, then the `push` entries
