@@ -63,6 +63,7 @@ nav = [
       { "File Watch" = "build_specs/completed/file_watch.md" },
       { "Graph Helpers" = "build_specs/completed/graph_helpers.md" },
       { "Hmr Import Thread" = "build_specs/completed/hmr_import_thread.md" },
+      { "Introspection Signals" = "build_specs/completed/introspection_signals.md" },
       { "Module Reload" = "build_specs/completed/module_reload.md" },
       { "Notification Errors" = "build_specs/completed/notification_errors.md" },
       { "Pages And Ci" = "build_specs/completed/pages_and_ci.md" },

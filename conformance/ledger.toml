@@ -1088,9 +1088,11 @@ target = "pycordis.fiber.EffectForm"
 hash = "5d56b0d4645b7c5e19f09b60fa7af74dba283d910e261aaddbb57cbfc77c7733"
 
 [items."src/fiber.ts:EffectMeta"]
-status = "ported"
+status = "diverged"
 target = "pycordis.fiber.EffectMeta"
 hash = "807bec94699dbd21125381bebb42d81111a60153b0de9e7bd732300309e965ed"
+divergence = "host-introspection"
+note = "The record has a keyword-only `fiber` field, the child fiber of a `ctx.use()` effect, which `==` and `repr` ignore. The `cordis_expose` hook gives a restricted reader a copy whose `fiber` is a `FiberView`."
 
 [items."src/fiber.ts:EffectRunner"]
 status = "ported"
@@ -1108,9 +1110,11 @@ target = "pycordis.fiber.Fiber._check_impl"
 hash = "bfe64666519f6188e3b4693ee3a5e807f3cfdcf1bbd8817332be01f0b4cf5e46"
 
 [items."src/fiber.ts:Fiber._execute"]
-status = "ported"
+status = "diverged"
 target = "pycordis.fiber.Fiber._execute"
 hash = "8e1ef987352caf86b6a3832f50e2a8ce99214f1551e901f02f386c88e4c68112"
+divergence = "host-introspection"
+note = "The body runs in a batch of the effect list of the fiber, so the effects that one setup or one component registers give one `internal/effect` event."
 
 [items."src/fiber.ts:Fiber._getState"]
 status = "ported"
@@ -1132,9 +1136,11 @@ mirror = true
 note = "The `start` calls pass the owner fiber for `observe_steps`; the control flow is unchanged."
 
 [items."src/fiber.ts:Fiber._replace"]
-status = "ported"
+status = "diverged"
 target = "pycordis.fiber.Fiber._replace"
 hash = "ffc342f6940b5a3bfd10723c4047fa0b2104fa215360e5e095a6a70c6a2896dc"
+divergence = "host-introspection"
+note = "The method resolves the providers before it emits `internal/replace`, so a listener reads `Fiber.unresolved` for the new component. It stores the restriction rejection as the error before the event."
 
 [items."src/fiber.ts:Fiber._resolve"]
 status = "ported"
@@ -1153,7 +1159,7 @@ status = "ported"
 target = "pycordis.fiber.Fiber._unload"
 hash = "521ea9721c196b3a1c1a51b78afe0d6eb6892e8487027f3ec5f81bcb3d527ebb"
 mirror = true
-note = "The `start` calls pass the owner fiber for `observe_steps`; the control flow is unchanged."
+note = "The `start` calls pass the owner fiber for `observe_steps`; the control flow is unchanged. The `clear` call goes to the owner of the effect list, which emits one `internal/effect` event."
 
 [items."src/fiber.ts:Fiber._updateState"]
 status = "ported"
@@ -1173,15 +1179,18 @@ hash = "bb88dbc01d2dbc49f0472759a780df31e5e1ffdb3c38f534e88e1567a0f496f7"
 divergence = "fiber-wait"
 
 [items."src/fiber.ts:Fiber.constructor"]
-status = "ported"
+status = "diverged"
 target = "pycordis.fiber.Fiber.__init__"
 hash = "e16d9639c99eaa1cb7b4388b171cc387e15e76cf908e6451c2267b596091319c"
+divergence = "creation-dispose"
+note = "A `dispose` during creation takes effect when the creation ends, where upstream raises `TypeError`. `Fiber._rejection` decides a restriction before the first event, so no lifecycle call loads a rejected fiber. The constructor resolves the providers before it emits `internal/plugin`, so a listener reads `Fiber.unresolved` of the new fiber. The `ctx.use()` effect of the new fiber carries the fiber in its `EffectMeta` before the parent emits `internal/effect`."
 
 [items."src/fiber.ts:Fiber.effect"]
 status = "adapted"
 target = "pycordis.fiber.Fiber.effect"
 hash = "073627c9a069a84480f40e865b2464d753e824e6c052311c3e9ec38e28e5dcc2"
 divergence = "async-effects"
+note = "Every write to the effect list goes through its owner, which emits `internal/effect`. The body of the method runs in one batch of that owner. The public method captures the call site and delegates to a private method that takes the `EffectMeta`, so the constructor can set `EffectMeta.fiber` before the effect enters the list."
 
 [items."src/fiber.ts:Fiber.getEffects"]
 status = "ported"
@@ -1203,6 +1212,7 @@ status = "adapted"
 target = "pycordis.fiber.Fiber.update"
 hash = "7d552b1a389fc951aece727bcdb101b19ecf2a5e258c0173d5f4bd4d9fff49ea"
 divergence = "update-result"
+note = "A fiber that a restriction rejects stays `FAILED`: `update` stores the rejection as the error again, and the returned `Deferred` rejects with it."
 
 [items."src/fiber.ts:FiberState"]
 status = "ported"
