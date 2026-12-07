@@ -15,7 +15,7 @@ from loader_fakes import RecordingLoader
 from pycordis.context import Context, ContextView, real_context, restrict
 from pycordis.deferred import Deferred
 from pycordis.errors import CordisError
-from pycordis.fiber import Fiber, FiberState, FiberView
+from pycordis.fiber import EffectMeta, Fiber, FiberState, FiberView
 from pycordis.hmr import Hmr, HmrConfig, ReloadResult
 from pycordis.loader import Loader
 from pycordis.reflect import Impl
@@ -519,6 +519,76 @@ def test_a_restricted_listener_gets_views_and_placeholders_in_place_of_host_obje
     # no host fiber went down through the listener
     assert root.fiber.state == FiberState.ACTIVE
     assert all(child.state == FiberState.ACTIVE for child in root.fiber.children)
+
+
+def _metas_from_effect_event(root: Context, listener: ContextView) -> list[object]:
+    metas: list[object] = []
+    listener.on(
+        "internal/effect", lambda fiber: metas.extend(fiber.get_effects()), True
+    )
+    root.use(_no_deps)
+    return metas
+
+
+def _metas_from_user_event(root: Context, listener: ContextView) -> list[object]:
+    metas: list[object] = []
+    listener.on("x", lambda value: metas.extend(value), True)
+    root.use(_no_deps)
+    root.emit("x", root.fiber.get_effects())
+    return metas
+
+
+@pytest.mark.divergence("context-restriction")
+@pytest.mark.parametrize(
+    "collect",
+    [_metas_from_effect_event, _metas_from_user_event],
+    ids=["view get_effects", "user event"],
+)
+def test_a_restricted_reader_of_effects_gets_a_view_in_place_of_the_child_fiber(
+    root: Context, collect: Callable[[Context, ContextView], list[object]]
+) -> None:
+    listener = ContextView(restrict(root, inject=["other"]))
+
+    metas = collect(root, listener)
+
+    # a read gives a view or `None`, never a real fiber
+    assert all(
+        meta.fiber is None or type(meta.fiber) is FiberView  # type: ignore[attr-defined]
+        for meta in metas
+    )
+    links = [meta for meta in metas if meta.label == "ctx.use()"]  # type: ignore[attr-defined]
+    assert links
+    assert any(meta.fiber is None for meta in metas if meta not in links)  # type: ignore[attr-defined]
+    for meta in links:
+        assert type(meta.fiber) is FiberView  # type: ignore[attr-defined]
+        with pytest.raises(CordisError, match="does not own"):
+            meta.fiber.dispose()  # type: ignore[attr-defined]
+    assert all(child.state == FiberState.ACTIVE for child in root.fiber.children)
+
+
+@pytest.mark.divergence("context-restriction")
+def test_an_exposed_effect_meta_is_a_copy_with_views_at_every_depth(
+    root: Context,
+) -> None:
+    host = root.use(_no_deps)
+    meta = EffectMeta(
+        "outer", [EffectMeta("ctx.use()", fiber=host), EffectMeta("plain")], fiber=host
+    )
+    restricted = restrict(root, inject=["other"])
+    other = restrict(root, inject=["another"])
+
+    exposed = expose(restricted, meta)
+    again = expose(other, exposed)
+
+    assert exposed is not meta and exposed == meta
+    assert meta.fiber is host and meta.children[0].fiber is host
+    assert type(exposed.fiber) is FiberView
+    assert type(exposed.children[0].fiber) is FiberView
+    assert type(again.children[0].fiber) is FiberView
+    assert exposed.children[1].fiber is None  # no child fiber stays none
+    assert again.children[0].fiber != exposed.children[0].fiber
+    assert receive(restricted, exposed) is exposed  # it holds views, not fibers
+    assert expose(root, meta) is meta
 
 
 def _leaves(value: object) -> list[object]:

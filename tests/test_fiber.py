@@ -12,7 +12,7 @@ from pycordis.context import Context
 from pycordis.deferred import Deferred
 from pycordis.errors import Issue, ValidationError
 from pycordis.events import EventOptions
-from pycordis.fiber import Fiber, FiberState
+from pycordis.fiber import EffectMeta, Fiber, FiberState
 from pycordis.service import Service
 
 
@@ -217,7 +217,9 @@ def test_dispose_settles_a_fiber_to_disposed_in_one_sequence(
 @pytest.mark.divergence("creation-dispose")
 @pytest.mark.contract("LIFE-CONFLUENT")
 @pytest.mark.contract("EFF-REVERT")
-@pytest.mark.parametrize("event_name", ["internal/plugin", "internal/status"])
+@pytest.mark.parametrize(
+    "event_name", ["internal/plugin", "internal/status", "internal/effect"]
+)
 def test_a_dispose_during_creation_ends_the_fiber_before_use_returns(
     root: Context, event_name: str
 ) -> None:
@@ -229,9 +231,16 @@ def test_a_dispose_during_creation_ends_the_fiber_before_use_returns(
         ran.append("run")
         ctx.effect(lambda: lambda: reverted.append("revert"), "demo")
 
-    def listen(fiber: Fiber, *rest: object) -> None:
-        if fiber.runtime is not None and fiber.runtime.callback is component:
-            if fiber.uid is not None and not requests:
+    def listen(source: Fiber, *rest: object) -> None:
+        fiber: Fiber | None = source
+        if event_name == "internal/effect":
+            # the parent reports the new `ctx.use()` entry, which names the child
+            entries = source.get_effects()
+            fiber = entries[-1].fiber if entries else None
+        if fiber is None or fiber.runtime is None:
+            return
+        if fiber.runtime.callback is component and fiber.uid is not None:
+            if not requests:
                 requests.extend([fiber.dispose(), fiber.dispose()])
 
     root.on(event_name, listen)
@@ -1073,3 +1082,44 @@ def test_a_global_listener_hears_a_provider_of_an_isolated_realm(root: Context) 
 
     assert fiber.unresolved == ()
     assert (local, everywhere) == ([], [()])
+
+
+@pytest.mark.divergence("host-introspection")
+def test_each_use_effect_names_its_child_fiber_and_every_other_effect_names_none(
+    root: Context,
+) -> None:
+    def child(ctx: Context, config: object) -> None:
+        return None
+
+    def parent(ctx: Context, config: object) -> None:
+        ctx.on("a", lambda: None)
+        # the label alone does not make a child link
+        ctx.effect(lambda: None, "ctx.use()")
+        ctx.use(child)
+
+    outer = root.use(parent)
+    second = outer.ctx.use(child)
+
+    metas = outer.get_effects()
+    assert [meta.label for meta in metas] == [
+        'ctx.on("a")',
+        "ctx.use()",
+        "ctx.use()",
+        "ctx.use()",
+    ]
+    assert [meta.fiber for meta in metas] == [None, None, outer.children[0], second]
+    assert [meta.fiber for meta in root.fiber.get_effects()] == [outer]
+
+
+@pytest.mark.divergence("host-introspection")
+def test_the_child_link_does_not_change_the_equality_the_repr_or_the_constructor(
+    root: Context,
+) -> None:
+    linked = EffectMeta("x", [EffectMeta("y")], fiber=root.fiber)
+
+    assert linked == EffectMeta("x", [EffectMeta("y")])
+    assert linked != EffectMeta("x", [])
+    assert "fiber" not in repr(linked)
+    assert EffectMeta("x", []).fiber is None
+    with pytest.raises(TypeError):
+        EffectMeta("x", [], root.fiber)  # type: ignore[misc]

@@ -1,6 +1,6 @@
 # Build Spec: Introspection Signals
 
-**Status**: ✅ Ready — the maintainer approved the [Decisions](#decisions); Increments 1, 1b, 2, and 3 are complete
+**Status**: ✅ Ready — the maintainer approved the [Decisions](#decisions); Increments 1, 1b, 2, 3, and 4 are complete
 
 **Reference**: [#34 Add a notification event that pycordis emits when a fiber adds a top-level effect or reverts one.](https://github.com/uclatommy/pycordis/issues/34)
 
@@ -699,6 +699,33 @@ notes), `docs/architecture.md` (2 rows)
 
 **Docs**: `EffectMeta` and `FiberView.get_effects` docstrings; the `host-introspection` and
 `context-restriction` rows
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `fiber.py`: `EffectMeta.fiber` (keyword-only, `compare=False`, `repr=False`) holds the child fiber of a `ctx.use()` effect; `EffectMeta.cordis_expose` and the private `EffectMeta._viewed` give a copy whose `fiber` is a `FiberView`, at every depth of `children`
+- `fiber.py`: `Fiber.effect` captures the call site and delegates to `Fiber._effect(execute, meta, call_site)`; `Fiber.__init__` passes `EffectMeta("ctx.use()", fiber=self)` and `CallSite.capture()`
+- `fiber.py`: `FiberView.get_effects` gives the copies of its own scope and chain; the `EffectMeta` and `FiberView.get_effects` docstrings state the field, the equality, the lifetime, and the copy
+- `tests/test_fiber.py`: a test for the link on each `ctx.use()` meta (also for a label-only `ctx.use()`), an `internal/effect` case on the creation-dispose test (the parent's listener reads the child from the new entry and disposes it), and a test for equality, `repr`, and the keyword-only field
+- `tests/test_restrict.py`: a test for a restricted reader through `FiberView.get_effects` and through a user event (a meta gives a view or `None`, never a `Fiber`), and a test for `expose` and `receive` of a nested meta, with a child that has no fiber
+- `conformance/ledger.toml`: `EffectMeta` is `diverged` (`host-introspection`); the `Fiber.constructor` and `Fiber.effect` notes name the link and `_effect`
+- `docs/architecture.md`: the `host-introspection` row, the `context-restriction` row, and the `creation-dispose` row (the parent's `internal/effect` listener)
+
+**Tests**:
+
+- 6 new cases: 3 in `tests/test_fiber.py` (2 tests, 1 case of the creation-dispose test), 3 in `tests/test_restrict.py` (1 test with 2 cases, 1 test)
+- All 6 fail at the code of Increment 3. Without the `cordis_expose` hook, the user-event case and the nested case fail; without the copy in `FiberView.get_effects`, the view case fails
+- `uv run pytest tests/test_fiber.py tests/test_restrict.py tests/test_dispose.py tests/test_component.py tests/test_effect_forms.py tests/test_conformance.py`: 299 passed; `tests/test_docstrings.py`, `tests/test_doc_examples.py`, and `tests/test_inventory.py` also pass
+- Full suite: `uv run pytest` 1782 passed; `uv run ruff check .` and `uv run ruff format --check .` are clean
+
+**Deviations**:
+
+- The restricted cases are a new test and a new function in `tests/test_restrict.py`, not a case in the restricted-listener table: that table checks the arguments of a listener, and a meta is a value inside an argument
+- `Fiber._effect` calls `assert_active` itself, so `ctx.use` on a disposed parent still raises `CordisError`; `Fiber.effect` keeps the owner-thread check
+
+**Manual validation**:
+
+- A `ctx.use()` meta names its child, and `repr` hides the fiber; a restricted listener reads a `FiberView` in `fiber`, and its `dispose` raises `does not own`; a `dispose` from the parent's `internal/effect` listener leaves the child `DISPOSED` before `use` returns (confirmed by the maintainer)
 
 ### Increment 5: The host guide and the close-out
 

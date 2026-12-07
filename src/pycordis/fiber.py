@@ -107,14 +107,47 @@ class EffectMeta:
     label, such as `ctx.on(ready)` or `ctx.timeout()`, tells what kind of change it is.
     Use it to show a plugin's effects, or to check that a plugin leaves none behind.
 
+    Two records are equal when they have the same label and the same children; `fiber`
+    does not take part in the comparison.
+
+    A record keeps its `fiber` alive, so a host that keeps an old record also keeps the
+    disposed fiber that it names.
+
+    A restricted component (see `restrict`) never reads a real `Fiber` from a record:
+    a record that crosses the boundary to it, and a record from
+    `FiberView.get_effects`, is a copy whose `fiber` is a `FiberView`, at every depth of
+    `children`.
+
     Attributes:
         label: The name that the effect was created with.
         children: The metadata of the effect handles that the setup returned or
             yielded, in order.
+        fiber: The child fiber that the effect loads, for the `ctx.use()` effect of a
+            fiber; `None` for every other effect.
     """
 
     label: str
     children: list["EffectMeta"] = field(default_factory=list)
+    fiber: "Fiber | FiberView | None" = field(
+        default=None, kw_only=True, compare=False, repr=False
+    )
+
+    def cordis_expose(self, receiver: "Context") -> "EffectMeta":
+        """Return the copy of this record for the component of `receiver`.
+
+        `expose` calls this hook when the def site of `receiver` is restricted.
+        """
+        site = receiver._def_site
+        return self._viewed(site._fiber, site._restrictions)
+
+    def _viewed(self, scope: "Fiber", chain: tuple["Restriction", ...]) -> "EffectMeta":
+        """Return a copy whose `fiber` is a `FiberView` for `scope` and `chain`."""
+        target = self.fiber._target if isinstance(self.fiber, FiberView) else self.fiber
+        return EffectMeta(
+            self.label,
+            [child._viewed(scope, chain) for child in self.children],
+            fiber=None if target is None else FiberView(target, scope, chain),
+        )
 
 
 @dataclass(slots=True)
@@ -478,8 +511,10 @@ class Fiber:
             self._check_impl(name)
         self.ctx.emit("internal/plugin", self)
         try:
-            self._handle = parent._fiber.effect(
-                self._attach, "ctx.use()", call_site=call_site
+            self._handle = parent._fiber._effect(
+                self._attach,
+                EffectMeta("ctx.use()", fiber=self),
+                call_site if call_site is not None else CallSite.capture(),
             )
         except BaseException as error:
             if self._dispose_request is not None:
@@ -622,11 +657,24 @@ class Fiber:
             CordisError: If the fiber is disposed.
             TypeError: If `execute` returns an invalid effect.
         """
-        self.assert_active()
         site = call_site if call_site is not None else CallSite.capture(skip=1)
+        return self._effect(execute, EffectMeta(label), site)
+
+    def _effect(
+        self,
+        execute: Callable[[], EffectForm],
+        meta: EffectMeta,
+        call_site: CallSite,
+    ) -> EffectHandle:
+        """Run `execute` as the effect that `meta` describes.
+
+        The record is complete before the effect enters the list, so a listener of
+        `internal/effect` reads every field of it.
+        """
+        self.assert_active()
         scheduler = self._scheduler
+        label = meta.label
         inverses: list[Disposer] = []
-        meta = EffectMeta(label)
 
         def collect(inverse: Disposer) -> None:
             inverses.append(inverse)
@@ -646,7 +694,7 @@ class Fiber:
                     pending = result
             return pending
 
-        runner = _Runner(execute, True, collect, site, label)
+        runner = _Runner(execute, True, collect, call_site, label)
         with scheduler.call(), self._effects:
             try:
                 task = self._execute(runner)
@@ -1324,8 +1372,14 @@ class FiberView:
         )
 
     def get_effects(self) -> list[EffectMeta]:
-        """Return the metadata of the effects of the fiber, in registration order."""
-        return self._target.get_effects()
+        """Return the metadata of the effects of the fiber, in registration order.
+
+        Each record is a copy whose `fiber` is a `FiberView` for the same component.
+        """
+        return [
+            meta._viewed(self._scope, self._chain)
+            for meta in self._target.get_effects()
+        ]
 
     def wait(self) -> Deferred["FiberView"]:
         """Wait until no load or unload of the fiber is in progress.

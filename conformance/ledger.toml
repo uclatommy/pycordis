@@ -1088,9 +1088,11 @@ target = "pycordis.fiber.EffectForm"
 hash = "5d56b0d4645b7c5e19f09b60fa7af74dba283d910e261aaddbb57cbfc77c7733"
 
 [items."src/fiber.ts:EffectMeta"]
-status = "ported"
+status = "diverged"
 target = "pycordis.fiber.EffectMeta"
 hash = "807bec94699dbd21125381bebb42d81111a60153b0de9e7bd732300309e965ed"
+divergence = "host-introspection"
+note = "The record has a keyword-only `fiber` field, the child fiber of a `ctx.use()` effect, which `==` and `repr` ignore. The `cordis_expose` hook gives a restricted reader a copy whose `fiber` is a `FiberView`."
 
 [items."src/fiber.ts:EffectRunner"]
 status = "ported"
@@ -1181,14 +1183,14 @@ status = "diverged"
 target = "pycordis.fiber.Fiber.__init__"
 hash = "e16d9639c99eaa1cb7b4388b171cc387e15e76cf908e6451c2267b596091319c"
 divergence = "creation-dispose"
-note = "A `dispose` during creation takes effect when the creation ends, where upstream raises `TypeError`. `Fiber._rejection` decides a restriction before the first event, so no lifecycle call loads a rejected fiber. The constructor resolves the providers before it emits `internal/plugin`, so a listener reads `Fiber.unresolved` of the new fiber."
+note = "A `dispose` during creation takes effect when the creation ends, where upstream raises `TypeError`. `Fiber._rejection` decides a restriction before the first event, so no lifecycle call loads a rejected fiber. The constructor resolves the providers before it emits `internal/plugin`, so a listener reads `Fiber.unresolved` of the new fiber. The `ctx.use()` effect of the new fiber carries the fiber in its `EffectMeta` before the parent emits `internal/effect`."
 
 [items."src/fiber.ts:Fiber.effect"]
 status = "adapted"
 target = "pycordis.fiber.Fiber.effect"
 hash = "073627c9a069a84480f40e865b2464d753e824e6c052311c3e9ec38e28e5dcc2"
 divergence = "async-effects"
-note = "Every write to the effect list goes through its owner, which emits `internal/effect`. The body of the method runs in one batch of that owner."
+note = "Every write to the effect list goes through its owner, which emits `internal/effect`. The body of the method runs in one batch of that owner. The public method captures the call site and delegates to a private method that takes the `EffectMeta`, so the constructor can set `EffectMeta.fiber` before the effect enters the list."
 
 [items."src/fiber.ts:Fiber.getEffects"]
 status = "ported"
