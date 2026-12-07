@@ -6,7 +6,7 @@ import pickle
 import weakref
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import NamedTuple
 
 import pytest
@@ -15,7 +15,7 @@ from loader_fakes import RecordingLoader
 from pycordis.context import Context, ContextView, real_context, restrict
 from pycordis.deferred import Deferred
 from pycordis.errors import CordisError
-from pycordis.fiber import Fiber, FiberState, FiberView
+from pycordis.fiber import EffectMeta, Fiber, FiberState, FiberView
 from pycordis.hmr import Hmr, HmrConfig, ReloadResult
 from pycordis.loader import Loader
 from pycordis.reflect import Impl
@@ -33,13 +33,18 @@ from pycordis.traceable import (
     receive,
 )
 
+# the components that a rejected fiber must never run record their calls here
+ran: list[str] = []
+# the effect of a component that a rejected replacement removes records its revert here
+reverted: list[str] = []
+
 
 def _no_deps(ctx: Context, config: object) -> None:
     return None
 
 
 def _needs_db(ctx: Context, config: object) -> None:
-    return None
+    ran.append("component")
 
 
 _needs_db.inject = ["db"]
@@ -80,22 +85,79 @@ def _via_inject_method(root: Context, ctx: Context) -> Fiber:
 
         @inject_method("db")
         def warm(self) -> None:
-            return None
+            ran.append("inject method")
 
     owner = ctx.use(Owner)
     return owner.children[0]
 
 
 def _via_ctx_inject(root: Context, ctx: Context) -> Fiber:
-    return ctx.inject(["db"], lambda inner: None)
+    return ctx.inject(["db"], lambda inner: ran.append("callback"))
+
+
+def _with_effect(ctx: Context, config: object) -> None:
+    ctx.effect(lambda: lambda: reverted.append("effect"), "old")
 
 
 def _via_replace(root: Context, ctx: Context) -> Fiber:
-    fiber = ctx.use(_no_deps)
-    root.registry.replace(_no_deps, _needs_db)
+    fiber = ctx.use(_with_effect)
+    root.registry.replace(_with_effect, _needs_db)
     return fiber
 
 
+def _no_act(root: Context, create: Callable[[], Fiber]) -> Fiber:
+    return create()
+
+
+def _update_after(root: Context, create: Callable[[], Fiber]) -> Fiber:
+    fiber = create()
+    with pytest.raises(CordisError, match='cannot inject "db"'):
+        fiber.update(None).result()
+    return fiber
+
+
+def _restart_after(root: Context, create: Callable[[], Fiber]) -> Fiber:
+    fiber = create()
+    with pytest.raises(CordisError, match='cannot inject "db"'):
+        fiber.restart().result()
+    return fiber
+
+
+def _update_from_status(root: Context, create: Callable[[], Fiber]) -> Fiber:
+    def listen(fiber: Fiber, old: FiberState) -> None:
+        if fiber.state == FiberState.FAILED:
+            fiber.update(None)
+
+    root.on("internal/status", listen)
+    return create()
+
+
+def _restart_from_plugin(root: Context, create: Callable[[], Fiber]) -> Fiber:
+    def listen(fiber: Fiber) -> None:
+        if fiber.uid is not None and fiber.state == FiberState.PENDING:
+            fiber.restart()
+
+    root.on("internal/plugin", listen)
+    return create()
+
+
+@pytest.mark.parametrize(
+    "act",
+    [
+        _no_act,
+        _update_after,
+        _restart_after,
+        _update_from_status,
+        _restart_from_plugin,
+    ],
+    ids=[
+        "no call",
+        "update after the rejection",
+        "restart after the rejection",
+        "update from a status listener",
+        "restart from a plugin listener",
+    ],
+)
 @pytest.mark.parametrize(
     "via",
     [_via_component, _via_inject_method, _via_ctx_inject, _via_replace],
@@ -107,19 +169,52 @@ def _via_replace(root: Context, ctx: Context) -> Fiber:
     ],
 )
 def test_inject_outside_the_rule_fails_the_fiber(
-    root: Context, via: Callable[[Context, Context], Fiber]
+    root: Context,
+    via: Callable[[Context, Context], Fiber],
+    act: Callable[[Context, Callable[[], Fiber]], Fiber],
 ) -> None:
+    ran.clear()
+    reverted.clear()
+    root.provide("db", 1)
     restricted = restrict(root, inject=["other"])
     sibling = restricted.use(lambda ctx, config: None)
 
-    fiber = via(root, restricted)
+    fiber = act(root, lambda: via(root, restricted))
 
     assert fiber.state == FiberState.FAILED
     message = str(fiber.error)
     assert '"db"' in message
     assert "other" in message
+    assert ran == []
+    assert fiber.get_effects() == []
+    assert reverted == (["effect"] if via is _via_replace else [])
     assert sibling.state == FiberState.ACTIVE
     assert root.fiber.state == FiberState.ACTIVE
+
+
+def test_a_rejected_replacement_during_a_load_reverts_the_load_when_it_ends(
+    root: Context,
+) -> None:
+    reverted.clear()
+    ran.clear()
+    root.provide("db", 1)
+    gate = Deferred[None]()
+
+    async def slow(ctx: Context, config: object) -> None:
+        await gate
+        ctx.effect(lambda: lambda: reverted.append("effect"), "slow")
+
+    fiber = restrict(root, inject=["other"]).use(slow)
+    assert fiber.state == FiberState.LOADING
+
+    root.registry.replace(slow, _needs_db)
+
+    assert fiber.state == FiberState.LOADING
+    gate.resolve(None)
+    assert fiber.state == FiberState.FAILED
+    assert fiber.get_effects() == []
+    assert reverted == ["effect"]
+    assert ran == []
 
 
 class TestReads:
@@ -236,6 +331,13 @@ def test_a_restricted_fiber_is_a_view_that_gives_only_the_allow_list(
     assert all(isinstance(child, FiberView) for child in view.children)
     assert host.uid in [child.uid for child in view.children]
     assert view.get_effects() == root.fiber.get_effects()
+    waiter = root.use(
+        SimpleNamespace(name="waiter", inject=["missing"], apply=_no_deps)
+    )
+    assert view.unresolved == ()
+    assert [child.unresolved for child in view.children if child.uid == waiter.uid] == [
+        ("missing",)
+    ]
     for name in ("ctx", "parent", "committed", "runtime", "logger"):
         with pytest.raises(CordisError, match=f'"{name}"'):
             getattr(view, name)
@@ -363,6 +465,7 @@ def _calls_of(calls: list[tuple[object, ...]]) -> list[object]:
     [
         ("internal/plugin", lambda root: root.use(_no_deps), _calls_of, FiberView),
         ("internal/status", lambda root: root.use(_no_deps), _calls_of, FiberView),
+        ("internal/effect", lambda root: root.use(_no_deps), _calls_of, FiberView),
         ("internal/config", lambda root: root.use(_no_deps), _calls_of, FiberView),
         (
             "internal/commit",
@@ -388,7 +491,7 @@ def _calls_of(calls: list[tuple[object, ...]]) -> list[object]:
             FiberView,
         ),
     ],
-    ids=["plugin", "status", "config", "commit", "listener", "dispatch"],
+    ids=["plugin", "status", "effect", "config", "commit", "listener", "dispatch"],
 )
 def test_a_restricted_listener_gets_views_and_placeholders_in_place_of_host_objects(
     root: Context,
@@ -416,6 +519,76 @@ def test_a_restricted_listener_gets_views_and_placeholders_in_place_of_host_obje
     # no host fiber went down through the listener
     assert root.fiber.state == FiberState.ACTIVE
     assert all(child.state == FiberState.ACTIVE for child in root.fiber.children)
+
+
+def _metas_from_effect_event(root: Context, listener: ContextView) -> list[object]:
+    metas: list[object] = []
+    listener.on(
+        "internal/effect", lambda fiber: metas.extend(fiber.get_effects()), True
+    )
+    root.use(_no_deps)
+    return metas
+
+
+def _metas_from_user_event(root: Context, listener: ContextView) -> list[object]:
+    metas: list[object] = []
+    listener.on("x", lambda value: metas.extend(value), True)
+    root.use(_no_deps)
+    root.emit("x", root.fiber.get_effects())
+    return metas
+
+
+@pytest.mark.divergence("context-restriction")
+@pytest.mark.parametrize(
+    "collect",
+    [_metas_from_effect_event, _metas_from_user_event],
+    ids=["view get_effects", "user event"],
+)
+def test_a_restricted_reader_of_effects_gets_a_view_in_place_of_the_child_fiber(
+    root: Context, collect: Callable[[Context, ContextView], list[object]]
+) -> None:
+    listener = ContextView(restrict(root, inject=["other"]))
+
+    metas = collect(root, listener)
+
+    # a read gives a view or `None`, never a real fiber
+    assert all(
+        meta.fiber is None or type(meta.fiber) is FiberView  # type: ignore[attr-defined]
+        for meta in metas
+    )
+    links = [meta for meta in metas if meta.label == "ctx.use()"]  # type: ignore[attr-defined]
+    assert links
+    assert any(meta.fiber is None for meta in metas if meta not in links)  # type: ignore[attr-defined]
+    for meta in links:
+        assert type(meta.fiber) is FiberView  # type: ignore[attr-defined]
+        with pytest.raises(CordisError, match="does not own"):
+            meta.fiber.dispose()  # type: ignore[attr-defined]
+    assert all(child.state == FiberState.ACTIVE for child in root.fiber.children)
+
+
+@pytest.mark.divergence("context-restriction")
+def test_an_exposed_effect_meta_is_a_copy_with_views_at_every_depth(
+    root: Context,
+) -> None:
+    host = root.use(_no_deps)
+    meta = EffectMeta(
+        "outer", [EffectMeta("ctx.use()", fiber=host), EffectMeta("plain")], fiber=host
+    )
+    restricted = restrict(root, inject=["other"])
+    other = restrict(root, inject=["another"])
+
+    exposed = expose(restricted, meta)
+    again = expose(other, exposed)
+
+    assert exposed is not meta and exposed == meta
+    assert meta.fiber is host and meta.children[0].fiber is host
+    assert type(exposed.fiber) is FiberView
+    assert type(exposed.children[0].fiber) is FiberView
+    assert type(again.children[0].fiber) is FiberView
+    assert exposed.children[1].fiber is None  # no child fiber stays none
+    assert again.children[0].fiber != exposed.children[0].fiber
+    assert receive(restricted, exposed) is exposed  # it holds views, not fibers
+    assert expose(root, meta) is meta
 
 
 def _leaves(value: object) -> list[object]:

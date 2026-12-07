@@ -1208,9 +1208,9 @@ def restrict(
     `registry`, `events`, `intercept_layer`, and `intercept_through` raise
     `CordisError`, and so does a dispatch (`emit`, `bail`, `serial`, `parallel`,
     `waterfall`) of an event name that starts with `internal/`. A `FiberView` names
-    only `name`, `uid`, `state`, `error`, `children`, and `get_effects()`; `dispose`,
-    `restart`, and `update` raise unless the component owns the fiber (it created the
-    fiber, or the fiber descends from one that it created).
+    only `name`, `uid`, `state`, `error`, `unresolved`, `children`, and `get_effects()`;
+    `dispose`, `restart`, and `update` raise unless the component owns the fiber (it
+    created the fiber, or the fiber descends from one that it created).
 
     Args:
         ctx: The context to restrict. A `ContextView` is also valid.
