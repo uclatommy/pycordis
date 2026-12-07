@@ -188,10 +188,100 @@ A host program uses only these public contracts:
 - **Thread-safe entry points**: `Scheduler.submit(fn)` and the completion of a `Deferred` are
   the only operations that another thread can call. `submit` runs `fn` on the owner thread in
   a later step.
-- **Introspection**: `fiber.state`, `fiber.error`, `fiber.children`, `fiber.parent`, and
-  `fiber.get_effects()` are read-only. A host can show them in a status view.
+- **Introspection**: the reads of a fiber (`fiber.state`, `fiber.error`, `fiber.children`,
+  `fiber.parent`, `fiber.unresolved`, and `fiber.get_effects()`) are read-only. Each part
+  of the live tree has a change signal. See [Show the live tree](#show-the-live-tree).
 - **Logging**: pycordis writes to the standard `logging` logger `pycordis` and its children.
   The host sets the handlers and the levels. The library does not set them.
+
+## Show the live tree
+
+A host that shows or checks the fiber tree keeps a model of it, and builds the model again
+when a part changes. Each part has a read and a signal. The signal is a notification event
+(see [Failure](#failure)): it fires after the change, and the listener reads the new result.
+
+| Part | Read | Signal |
+|---|---|---|
+| Fiber tree | `fiber.children` | `internal/plugin` |
+| State | `fiber.state`, `fiber.error` | `internal/status` |
+| Component | `fiber.runtime` | `internal/replace` |
+| Providers | `ctx.get(name)` | `internal/service` |
+| Effects | `fiber.get_effects()` | `internal/effect` |
+| Services that the fiber waits for | `fiber.unresolved` | `internal/plugin`, `internal/replace`, `internal/service` |
+| Fiber of a `ctx.use()` effect | `EffectMeta.fiber` | `internal/effect` |
+
+`fiber.unresolved` is a tuple of the names of `inject` that have no accepted provider. It is
+empty for an `ACTIVE` fiber, for a disposed fiber, and for the root fiber. The `ctx.use()`
+entry of each child in `get_effects()` has the child in `EffectMeta.fiber`; the field is
+`None` for every other effect.
+
+A listener of these events can follow these rules:
+
+- `internal/plugin`, `internal/replace`, `internal/status`, and `internal/effect` give the
+  fiber as the first argument. `internal/service` gives the service name and its new value.
+- `internal/service` reaches only a listener whose context uses the same realm of the
+  name. A host that watches every realm registers with `EventOptions(is_global=True)`.
+- `internal/effect` fires once for each setup, each `apply` of a component, and each unload,
+  so one event can cover many changes. An event can also come with no net change. Do not
+  assume that the result differs; mark the fiber as changed and read it again later.
+- A listener that `ctx.on` registers gets the event of its own registration.
+- A listener must not add an effect to the fiber of an `internal/effect` event for each
+  call, because each effect gives a new event.
+- An `EffectMeta` keeps its fiber alive. A host that stores old metas also keeps the disposed
+  fibers.
+- A change inside an effect handle that the context of another fiber made is reported on
+  that other fiber.
+
+This example marks a fiber as stale on each signal, and then reads the stale fibers:
+
+```python
+from types import SimpleNamespace
+
+from pycordis import Context, EventOptions, Fiber, ImmediateScheduler
+
+host = Context(ImmediateScheduler())
+stale: set[Fiber] = set()  # the fibers whose row in the status view is out of date
+
+
+def walk(fiber: Fiber) -> list[Fiber]:
+    return [fiber, *(row for child in fiber.children for row in walk(child))]
+
+
+def mark(fiber: Fiber, *_: object) -> None:
+    stale.add(fiber)
+
+
+for event in (
+    "internal/plugin",
+    "internal/replace",
+    "internal/status",
+    "internal/effect",
+):
+    host.on(event, mark)
+# A provider change does not name the fibers that it affects: mark all of them.
+host.on(
+    "internal/service",
+    lambda *_: stale.update(walk(host.fiber)),
+    EventOptions(is_global=True),
+)
+
+
+def show() -> None:
+    for fiber in sorted(stale, key=lambda f: f.name):
+        effects = [meta.label for meta in fiber.get_effects()]
+        print(fiber.name, fiber.state.name, fiber.unresolved, effects)
+    stale.clear()
+
+
+def app(ctx: Context, config: object) -> None:
+    ctx.effect(lambda: lambda: None, "cache")
+
+
+host.use(SimpleNamespace(name="app", inject=["db"], apply=app))
+show()  # app PENDING ('db',) [], and a row for root
+host.provide("db", object())
+show()  # app ACTIVE () ['cache'], and a row for root
+```
 
 ## Bind a Service for the Lifetime of Its Provider
 

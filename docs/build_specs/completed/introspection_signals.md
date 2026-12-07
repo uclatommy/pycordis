@@ -1,6 +1,6 @@
 # Build Spec: Introspection Signals
 
-**Status**: ✅ Ready — the maintainer approved the [Decisions](#decisions); Increments 1, 1b, 2, 3, and 4 are complete
+**Status**: ✅ Completed — the maintainer approved the [Decisions](#decisions); all increments are complete
 
 **Reference**: [#34 Add a notification event that pycordis emits when a fiber adds a top-level effect or reverts one.](https://github.com/uclatommy/pycordis/issues/34)
 
@@ -448,7 +448,7 @@ The restricted cases extend the existing tables in `tests/test_restrict.py`.
   fiber alive, and that a restricted reader gets a copy with views. `FiberView.get_effects`
   docstring: the metas carry views.
 - `docs/user_guide.md`: the notification list in **Failure** gains `internal/effect`; the
-  **Introspection** item of [The Host Contract](../user_guide.md#the-host-contract) names the
+  **Introspection** item of [The Host Contract](../../user_guide.md#the-host-contract) names the
   read and the event for each part (the [gaps table](#the-gaps)), with a short listener
   example and the `is_global` rule for `internal/service`.
 - `docs/architecture.md`: the `host-introspection` row adds `internal/effect`,
@@ -740,12 +740,36 @@ full-suite slow-test check
 **Docs**: `docs/user_guide.md` (Host Contract); a docstring review of `fiber.py`, `events.py`,
 and `__init__.py`; the spec moves to `completed/` and the nav is generated again
 
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `docs/user_guide.md`: the **Introspection** item of the Host Contract points to the new section **Show the live tree**: a table of the read and the signal for each part, the rules of the listeners (`is_global` for `internal/service`, one event for each batch, no net change, own registration, the warning, the lifetime of a meta, the limit), and a listener example that the doc-example test runs
+- The docstrings of `fiber.py`, `events.py`, and `__init__.py` agree with the code: no reference to the spec, its increments, or a replaced implementation
+- The spec moves to `docs/build_specs/completed/` and its relative links follow; `scripts/gen_ref_pages.py` generates the nav
+
+**Tests**:
+
+- `uv run pytest`: 1782 passed, and the pytest summary lists no unmarked slow test; `uv run ruff check .` and `uv run ruff format --check .` are clean
+- `tests/test_doc_examples.py` runs the new example of the user guide
+
+**Deviations**:
+
+- The user guide gets a new section **Show the live tree**, and the Host Contract item links to it; the plan names the Host Contract item only. The Host Contract is a list of contracts, and the table and the example are too long for one item
+
+**Manual validation**:
+
+- The listener example of the user guide runs, and an interactive session shows the `internal/plugin`, `internal/service`, and `internal/effect` events, `unresolved`, and `EffectMeta.fiber` as the guide states (confirmed by the maintainer)
+
 ## Code Standards
 
-- [Python Coding Standards](../../.github/instructions/python-coding-standards.instructions.md)
-- [Docstrings & Markdown Style](../../.github/instructions/docstrings-and-markdown.instructions.md)
-- [Testing Standards](../../.github/instructions/testing-standards.instructions.md)
-- [Upstream Porting](../../.github/instructions/upstream-porting.instructions.md)
+- [Contributing](../../contributing.md): the test and docstring standards, with the pull request
+  checklist
+- [Developer Guide](../../developer_guide.md): the upstream review procedure, branches, and release
+  rules
+- [Architecture](../../architecture.md): the semantic contract and the divergence table
+- The instruction files in `.github/instructions/`: Python Coding Standards, Docstrings &
+  Markdown Style, Testing Standards, and Upstream Porting
 
 This spec is scaffolding — do not cite it, its filename, or its increment numbers in source,
 docstrings, comments, or test names. Docstrings state the present rule, not the change that
