@@ -709,6 +709,19 @@ def site_service(setup: Setup) -> tuple[Any, ...]:
     return (fiber.state, fiber.error, sorted(call[0] for call in setup.later.calls))
 
 
+def site_effect(setup: Setup) -> tuple[Any, ...]:
+    reverted: list[int] = []
+
+    def target(ctx: Context, config: Any) -> None:
+        ctx.effect(lambda: lambda: reverted.append(1), "target")
+
+    setup.arm()
+    fiber = setup.root.use(target)
+    labels = [meta.label for meta in fiber.get_effects()]
+    fiber.dispose()
+    return (fiber.state, fiber.error, labels, reverted)
+
+
 def site_replace(setup: Setup) -> tuple[Any, ...]:
     def old(ctx: Context, config: Any) -> None:
         return None
@@ -747,6 +760,7 @@ SITES = [
     ("internal/plugin", site_plugin_use),
     ("internal/status", site_status),
     ("internal/service", site_service),
+    ("internal/effect", site_effect),
     ("internal/replace", site_replace),
     ("internal/commit", site_commit),
     ("internal/dispatch", site_dispatch),

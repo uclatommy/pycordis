@@ -56,6 +56,7 @@ import importlib.metadata
 from pycordis.context import Context
 from pycordis.deferred import Deferred
 from pycordis.errors import CordisError, Issue, ValidationError
+from pycordis.events import EventOptions
 from pycordis.fiber import Disposer, EffectHandle, Fiber, FiberState
 from pycordis.keys import Key, Keyable
 from pycordis.registry import Component, inject
@@ -74,6 +75,7 @@ __all__ = [
     "Deferred",
     "Disposer",
     "EffectHandle",
+    "EventOptions",
     "Fiber",
     "FiberState",
     "FramePumpScheduler",

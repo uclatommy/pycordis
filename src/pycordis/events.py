@@ -63,6 +63,7 @@ type InternalEventName = Literal[
     "internal/replace",
     "internal/status",
     "internal/service",
+    "internal/effect",
     "internal/update",
     "internal/commit",
     "internal/config",
@@ -74,10 +75,32 @@ type InternalEventName = Literal[
 """The names of the events that the core services dispatch.
 
 `internal/plugin`, `internal/replace`, `internal/status`, `internal/service`,
-`internal/commit`, and `internal/dispatch` are notification events: they report a
-change, and a listener only observes it. `emit` contains the errors of their listeners.
-The other names are interceptor events: a listener takes part in the operation, and its
-error goes to the caller.
+`internal/effect`, `internal/commit`, and `internal/dispatch` are notification events:
+they report a change, and a listener only observes it. `emit` contains the errors of
+their listeners. The other names are interceptor events: a listener takes part in the
+operation, and its error goes to the caller.
+
+`internal/effect` has the argument `(fiber)`. It reports that the result of
+`fiber.get_effects()` changed, and a listener reads the new result from the fiber. Every
+fiber, the root fiber too, emits it. These rules apply:
+
+- A change of the top-level list gives one event: an effect that is added, an effect
+  that is reverted, an effect that another effect collects, and a child that an effect
+  collects. The setup of one effect, or the `apply` of one component, gives one event
+  for all the effects that it registers. An unload of a fiber that has effects gives one
+  event, and the listener reads an empty list. A `ctx.use` and the disposal of the
+  fiber that it made each give one event on the parent fiber.
+- The event can come with no net change: a setup that yields a child and then raises
+  gives one event, and the result is the same as before. Do not assume that the result
+  differs.
+- A setup can return the handle of an effect that the context of another fiber made. A
+  later change inside that handle gives an event on the fiber that made it, not on the
+  fiber that holds the handle.
+- A listener that `ctx.on` registers gets the event of its own registration.
+
+!!! warning "A listener that adds an effect"
+    A listener that adds an effect to the fiber of the event for each call never ends,
+    because each effect gives a new event.
 """
 
 _NOTIFICATION_EVENTS: frozenset[EventName] = frozenset(
@@ -86,6 +109,7 @@ _NOTIFICATION_EVENTS: frozenset[EventName] = frozenset(
         "internal/replace",
         "internal/status",
         "internal/service",
+        "internal/effect",
         "internal/commit",
         "internal/dispatch",
     }

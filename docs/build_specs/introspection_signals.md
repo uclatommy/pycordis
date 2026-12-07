@@ -1,6 +1,6 @@
 # Build Spec: Introspection Signals
 
-**Status**: ✅ Ready — the maintainer approved the [Decisions](#decisions)
+**Status**: ✅ Ready — the maintainer approved the [Decisions](#decisions); Increments 1, 1b, 2, and 3 are complete
 
 **Reference**: [#34 Add a notification event that pycordis emits when a fiber adds a top-level effect or reverts one.](https://github.com/uclatommy/pycordis/issues/34)
 
@@ -67,8 +67,10 @@ Enforcement points:
 - **Rejection owner**: `Fiber._rejection() -> CordisError | None` keeps the rule of
   `_check_inject` and returns the error instead of raising it. `_check_inject` goes.
   `Fiber.__init__` sets `self._error = self._rejection()` before the first event and before
-  `_check_impl`. `update` and `_replace` set `self._error = self._rejection()` where they set
-  `None` now. `_attach` reports an error that is already set with `_fail` (the log, and
+  `_check_impl`. `update` sets `self._error = self._rejection()` where it set `None`.
+  `_replace` sets it right after `self.inject = inject`, before the `internal/replace` event,
+  because a `restart` from that listener would otherwise load a component that the
+  restriction rejects. `_attach` reports an error that is already set with `_fail` (the log, and
   `internal/status` to `FAILED`), as it does now. Then no caller of `_refresh` can start a
   load of a rejected fiber, at any time.
 - An `internal/plugin` listener of a rejected fiber reads `error` set and `state` `PENDING`.
@@ -143,7 +145,8 @@ flowchart LR
     `DisposableList` does not change.
   - `collect(meta: EffectMeta, inverse: Disposer) -> None`: the `collect` of `Fiber.effect`
     (delete from the list, and append to `meta.children` for an `EffectHandle`).
-  - `clear() -> list[Disposer]` and `__iter__`, as `DisposableList`.
+  - `clear() -> list[Disposer]` and `__iter__`, as `DisposableList`. `clear` reports only
+    when it removed an `EffectHandle`.
   - `__enter__`/`__exit__`: open and close a batch.
 - **Batch**: `Fiber._execute` (component `apply` and effect setups) and the body of
   `Fiber.effect` (setup and push) each open a batch on the fiber. `Fiber._reload` is a
@@ -209,15 +212,17 @@ uses the same realm of the name. A host that watches every realm registers with
 
 `EffectMeta.fiber: Fiber | FiberView | None`: the child fiber that the effect loads, set for
 the `ctx.use()` effect of each child fiber, `None` for every other effect. The field is
-keyword-only, defaults to `None`, and has `compare=False`, so `==` stays label and `children`,
+keyword-only, defaults to `None`, and has `compare=False` and `repr=False`, so `==` stays
+label and `children`, a `repr` does not print the fiber,
 and existing constructors and comparisons stay valid.
 
 - **Set before the event**: the meta carries the fiber when it is made: `Fiber.effect`
   delegates to a private `Fiber._effect(execute: Callable[[], EffectForm], meta: EffectMeta,
   call_site: CallSite) -> EffectHandle`, and `Fiber.__init__` passes
   `EffectMeta("ctx.use()", fiber=self)`. `Fiber.effect` keeps its public signature and its
-  `CallSite.capture`; `Fiber.__init__` resolves its own default site, so the note of a setup
-  error names the same frame as before.
+  `CallSite.capture`; `Fiber.__init__` resolves its own default site with
+  `CallSite.capture()` (`skip=0`), so the note of a setup error names the same frame as
+  before.
 - **Dispose from the event**: the parent's `internal/effect` for the `ctx.use()` entry fires
   inside `Fiber.__init__`, before the child has its handle. A listener that disposes
   `meta.fiber` makes a call during creation, which takes effect when the creation ends (see
@@ -284,14 +289,17 @@ conformance/ledger.toml  # Fiber.constructor, Fiber.update, Fiber.effect, Fiber.
 - `Fiber._unload` and `Fiber._reload` are `mirror = true` ledger items. `_unload` changes only
   the target of the `clear` call: extend its existing `note` (one `note` key per item).
   `_reload` does not change.
-- A ledger item names one divergence. `Fiber.constructor` (upstream assigns `fiber.dispose`
-  there) becomes `adapted` with the new divergence `creation-dispose`; its note names the
-  rejection, and later the check order (`host-introspection`). `Fiber.update` stays
-  `adapted` (`update-result`) and gains a note on the rejection. `Fiber._replace` becomes
-  `adapted` with divergence `host-introspection` and a note on the check order and the
-  rejection. `Fiber._execute` and `EffectMeta` become `adapted` with divergence
-  `host-introspection` (the batch; the `fiber` field and the exposure hook). `Fiber.effect`
-  stays `adapted` (`async-effects`) and gains a note on the owner and `_effect`.
+- A ledger item names one divergence, and the conformance check lets an `adapted` entry name
+  only an `adaptation` row. An item that an `improvement` row changes is `diverged` (as
+  `ReflectService.get` is, for `checked-get`). `Fiber.constructor` (upstream assigns
+  `fiber.dispose` there) is `diverged` with `creation-dispose`; its note names the rejection,
+  and later the check order and the child link (`host-introspection` has no entry of its
+  own there). `Fiber.update` stays `adapted` (`update-result`) and has a note on the
+  rejection. `Fiber._replace`, `Fiber._execute`, and `EffectMeta` become `diverged` with
+  `host-introspection`; `_replace` has a note on the check order and the rejection,
+  `_execute` on the batch, and `EffectMeta` on the `fiber` field and the exposure hook.
+  `Fiber.effect` stays `adapted` (`async-effects`) and gains a note on the owner and
+  `_effect`.
 - `creation-dispose` is an `improvement` (no upstream issue): its row names `LIFE-CONFLUENT`
   (a `dispose` in a creation listener and a `dispose` after `use` reach the same state) and
   `EFF-REVERT`, and its test carries `divergence("creation-dispose")`. The rejection fix
@@ -415,8 +423,9 @@ The change cases are parametrized tests in `tests/test_fiber.py`, marked
 `divergence("host-introspection")`: one for the effect changes, one for `unresolved`, one for
 the child link. A case records the read inside the listener (labels of `get_effects()` copied
 as nested tuples, or the `unresolved` tuple) and compares the records for the fiber under test
-with the read after the action. The listener is registered before the action, so its own
-registration event is not in the records. The seeded checks are assertions in existing seeded
+with the read after the action. A case registers the listener before the action and clears the
+records after the registration, because the listener hears the event of its own
+registration. The seeded checks are assertions in existing seeded
 tests in `tests/test_invariants.py`, which gain the `divergence("host-introspection")` marker.
 The restricted cases extend the existing tables in `tests/test_restrict.py`.
 
@@ -518,6 +527,74 @@ show that each new case fails at `develop`
 
 **Docs**: `Fiber.dispose`, `FiberState.DISPOSED`, `Fiber.update`, and `Fiber._rejection`
 docstrings; the new `creation-dispose` row and the `context-restriction` row
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `fiber.py`: `Fiber.dispose` tests `runtime is None` for the root and returns one recorded `Deferred` while `_handle` is not assigned; `Fiber.__init__` completes or rejects it after the `ctx.use()` effect (`Fiber._forward`)
+- `fiber.py`: `Fiber._rejection` replaces `_check_inject`; `__init__`, `update`, and `_replace` store its result in `_error`, and `_attach` reports a set error with `_fail`
+- `fiber.py`: docstrings of `Fiber.dispose`, `FiberState.DISPOSED`, `Fiber.update`, `Fiber._rejection`
+- `tests/test_fiber.py`: the creation-dispose case (plugin and status listener), and the restart-from-a-plugin-listener case
+- `tests/test_restrict.py`: an `act` axis on `test_inject_outside_the_rule_fails_the_fiber`, with `db` provided and a recorder in each component
+- `conformance/ledger.toml`: `Fiber.constructor` is `diverged` (`creation-dispose`); `Fiber.update` has a note on the rejection
+- `docs/architecture.md`: the new `creation-dispose` row; the `context-restriction` row
+
+**Tests**:
+
+- 19 new cases: 2 creation-dispose, 1 restart from a plugin listener, and 16 cases of the rejection test (5 `act` values for 4 `via` values, 4 existed)
+- 10 fail at `develop`: both creation-dispose cases, and `update after the rejection` and `update from a status listener` for each of the 4 `via` cases. The other new cases document the guarantee and pass at `develop` too
+- `uv run pytest tests/test_fiber.py tests/test_restrict.py tests/test_dispose.py tests/test_replace.py tests/test_loader.py tests/test_invariants.py tests/test_conformance.py`: 637 passed; `tests/test_doc_examples.py` and `tests/test_docstrings.py` also pass; ruff check and format are clean
+
+**Deviations**:
+
+- `Fiber.constructor` is `diverged`, not `adapted`: the conformance check requires an `adapted` entry to name an `adaptation` row, and `creation-dispose` is an `improvement` (precedent: `ReflectService.get`, `checked-get`). Increments 2 and 4 hit the same rule for `Fiber._execute`, `Fiber.effect`, `Fiber._replace`, and `EffectMeta` with `host-introspection`
+- `Fiber._replace` sets `_error = _rejection()` right after `self.inject = inject`, before the `internal/replace` emit, not where it set `None`: a `restart` from that listener would otherwise load a component that the restriction rejects
+- The restart-from-a-plugin-listener case of the rejection test passes at `develop` too, because the check order has not changed yet (see Increment 3)
+- `docs/architecture.md`: the `creation-dispose` row names the `internal/plugin` and `internal/status` listeners only; the parent's `internal/effect` listener joins in Increment 2
+
+**Manual validation**:
+
+- The `internal/plugin` listener `dispose` probe leaves the fiber `DISPOSED`, with `uid` `None` and no children on the root fiber (confirmed by the maintainer)
+
+### Increment 1b: A rejected replacement unloads the old component
+
+**Goal**: a fiber that a restriction rejects holds no effects, also when the rejection comes
+from a replacement of a component that the fiber had loaded.
+
+**Invariant**: a `FAILED` fiber holds no effects (the `FiberState.FAILED` docstring). It broke
+because `Fiber._replace` calls `_fail` and returns before `_refresh`, and `_set_epoch` does not
+change the epoch of a fiber that has an error, so the epoch of the old load stays. Siblings:
+the replacement of a `PENDING` fiber (nothing is loaded), and of a fiber that is loading
+(the load ends in an unload).
+
+**Files**: `fiber.py` (~15), `tests/test_restrict.py` (~30), `docs/architecture.md` (1 row)
+
+**Validation**: `uv run pytest tests/test_restrict.py tests/test_replace.py tests/test_fiber.py tests/test_invariants.py tests/test_conformance.py`;
+show that the new assertions fail at the code of Increment 1
+
+**Docs**: `Fiber._fail` and `Fiber._abandon` docstrings; the `context-restriction` row
+
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `fiber.py`: `Fiber._fail` runs `Fiber._abandon` through `_update_state`; `_abandon` sets the epoch to `INACTIVE` and starts the unload of a fiber that holds a load (the transition that `_set_epoch` makes for a fiber with no error), and leaves the state of a fiber that is loading or unloading until that task ends
+- `tests/test_restrict.py`: the `a replacement` case registers an effect in the old component, and the rejection test asserts that `get_effects()` is empty and that the effect was reverted; a test for a rejected replacement during a running load
+- `docs/architecture.md`: the `context-restriction` row
+
+**Tests**:
+
+- 5 replacement cases fail at the code of Increment 1 on the new assertions, and the new test for a running load fails too; all pass now
+- `uv run pytest tests/test_fiber.py tests/test_restrict.py tests/test_dispose.py tests/test_replace.py tests/test_loader.py tests/test_invariants.py tests/test_conformance.py tests/test_doc_examples.py tests/test_docstrings.py`: 657 passed; ruff check and format are clean
+- Full suite after both increments: `uv run pytest` 1715 passed; `uv run ruff check .` and `uv run ruff format --check .` are clean
+
+**Deviations**:
+
+- The spec's Key Constraints say that no `mirror = true` item changes. `_set_epoch` stays as it is, so `_abandon` repeats its unload transition for a fiber that has an error. A comment on `_abandon` states why
+
+**Manual validation**:
+
+- A rejected replacement of a loaded fiber prints the revert of the old effect, and leaves the fiber `FAILED` with `get_effects()` empty (confirmed by the maintainer)
 
 ### Increment 2: The event for every change of the effect list
 
@@ -534,20 +611,80 @@ per revert, and per unload, and a listener reads the changed list.
 **Docs**: `InternalEventName` and `Fiber.get_effects` docstrings; the `host-introspection` row;
 the notification list in **Failure** of the user guide
 
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `fiber.py`: `_EffectList` owns the top-level effect list (`push`, `collect`, `clear`, batch); `Fiber._effects` replaces `_disposables`, and `Fiber._report_effects` emits `internal/effect(fiber)`
+- `fiber.py`: `Fiber.effect` and `Fiber._execute` each run in a batch; the runner `collect` of the root and of a component, and `Fiber._unload`, write through the owner
+- `fiber.py`: `Fiber.get_effects` docstring names the event
+- `events.py`: `InternalEventName` and `_NOTIFICATION_EVENTS` gain `internal/effect`; the docstring states the event rules and the warning
+- `tests/test_fiber.py`: one parametrized test for the 16 effect-change cases, a test for the event of a listener's own registration, and a test for the limit (a handle of another fiber)
+- `tests/test_events.py`: `site_effect` in `SITES`; `tests/test_restrict.py`: an `effect` row in the restricted-listener table
+- `tests/test_invariants.py`: `internal/effect` in `NOTIFICATIONS`; a seeded test that the last event of each live fiber read its current effects
+- `conformance/ledger.toml`: `Fiber._execute` is `diverged` (`host-introspection`); `Fiber.effect` and `Fiber._unload` have notes
+- `docs/architecture.md`: the `host-introspection` row; `docs/user_guide.md`: the notification list in **Failure**
+
+**Tests**:
+
+- 50 new cases: 16 effect-change cases, 2 single tests, 1 `SITES` case, 1 restricted-listener case, 30 seeds. The 3 cases that the test review added: a plain disposer gives no event, a component that fails after an effect, and a change that a listener makes gives its own event
+- 48 fail when `Fiber._report_effects` emits nothing; the 2 cases that expect no event (a setup that raises with no effect, a plain disposer) pass both ways. Each of these changes of the code fails a case: no report at `collect`, no report at `clear`, no batch in `Fiber.effect`, no batch in `Fiber._execute`, a plain disposer that counts as a change, and a mark that is cleared after the report
+- `uv run pytest tests/test_fiber.py tests/test_events.py tests/test_restrict.py tests/test_effect_forms.py tests/test_invariants.py tests/test_conformance.py tests/test_docstrings.py tests/test_doc_examples.py`: 703 passed, with no unmarked slow test; ruff check and format are clean
+- Full suite: `uv run pytest` 1765 passed; `uv run ruff check .` and `uv run ruff format --check .` are clean
+
+**Deviations**:
+
+- The `host-introspection` row gains `EFF-REVERT` only. `LIFE-ORDER` joins with the check order in Increment 3
+- A coroutine setup starts after `Fiber.effect` returns, so an async setup that registers a child and then collects it gives three events (the entry, the child, the collect), not two
+
+**Manual validation**:
+
+- A `use`, a first and a second call of a handle, and a `dispose` give the events that the spec states (confirmed by the maintainer)
+
 ### Increment 3: The services that a fiber waits for
 
 **Goal**: `Fiber.unresolved` gives the names with no accepted provider, and the existing events
 report each change of it.
 
-**Files**: `fiber.py` (~25), `context.py` (~1), `__init__.py` (~2), `tests/test_fiber.py`
-(~60), `tests/test_invariants.py` (~5), `tests/test_restrict.py` (~3),
-`conformance/ledger.toml` (~6: `Fiber.constructor`, `Fiber._replace`), `docs/architecture.md`
+**Files**: `fiber.py` (~25), `context.py` (~1), `__init__.py` (~2), `tests/test_package.py`
+(~1: `PUBLIC_API` gains `EventOptions`), `tests/test_fiber.py` (~60),
+`tests/test_invariants.py` (~5), `tests/test_restrict.py` (~3),
+`conformance/ledger.toml` (~6: the note of `Fiber.constructor`, `Fiber._replace`), `docs/architecture.md`
 (1 row)
 
 **Validation**: `uv run pytest tests/test_fiber.py tests/test_replace.py tests/test_reflect.py tests/test_service.py tests/test_isolate.py tests/test_restrict.py tests/test_invariants.py tests/test_loader.py tests/test_conformance.py`
 
 **Docs**: `Fiber.unresolved` and `FiberView.unresolved` docstrings; the names of a view in the
 `FiberView` and `restrict` docstrings; the `host-introspection` row
+**Status**: ✅ Completed
+
+**Changed**:
+
+- `fiber.py`: `Fiber.unresolved` gives the `inject` names that have no entry in the fiber's own store, and `()` for a disposed fiber; `FiberView.unresolved` delegates
+- `fiber.py`: `Fiber.__init__` and `Fiber._replace` resolve the providers before they emit `internal/plugin` and `internal/replace`
+- `fiber.py`, `context.py`: the `FiberView` and `restrict` docstrings name `unresolved`
+- `__init__.py`: exports `EventOptions`; `tests/test_package.py`: `PUBLIC_API` gains it
+- `tests/test_fiber.py`: one parametrized test for the 8 change cases, a test for `()` (root, `ACTIVE`, disposed), and a test for the realm of `internal/service` with and without `is_global`
+- `tests/test_restrict.py`: the view test reads `unresolved` of a view; `tests/test_invariants.py`: the quiescence test checks that a fiber is `PENDING` exactly when `unresolved` is not empty (marked `host-introspection`)
+- `conformance/ledger.toml`: `Fiber._replace` is `diverged` (`host-introspection`) with a note; the `Fiber.constructor` note names the check order
+- `docs/architecture.md`: the `host-introspection` row adds `fiber.unresolved` and the check order, and `LIFE-ORDER`
+
+**Tests**:
+
+- 10 new cases in `tests/test_fiber.py`, and 2 existing tests with new assertions (the view test, and 60 seeds of the quiescence test)
+- 2 cases fail with the old order of emit and check (`created_with_one_missing_service`, `replace_to_a_provided_inject`); the other cases fail without `unresolved`
+- `uv run pytest tests/test_fiber.py tests/test_replace.py tests/test_reflect.py tests/test_service.py tests/test_isolate.py tests/test_restrict.py tests/test_invariants.py tests/test_loader.py tests/test_conformance.py tests/test_package.py tests/test_docstrings.py tests/test_doc_examples.py tests/test_inventory.py`: 851 passed; ruff check and format are clean
+- Full suite: `uv run pytest` 1776 passed
+- The check order makes the restart-from-a-plugin-listener case of the rejection test a guard: without `Fiber._rejection` in `Fiber.__init__`, 16 cases of `tests/test_restrict.py` fail, among them both restart-from-a-plugin-listener cases
+
+**Deviations**:
+
+- `Fiber._replace` also becomes `diverged`, as the Key Constraints state; the plan lists only its note in the files line
+- The `Fiber.__init__` reorder also moves `_check_impl` before `internal/plugin` for a rejected fiber; the error is already set at that point, so nothing loads
+
+**Manual validation**:
+
+- A fiber that injects one provided and one missing service reads `('b',)` in an `internal/plugin` listener; a provider that appears gives `()`, and a provider that goes gives `('b',)` in an `internal/service` listener with `is_global`; a disposed fiber reads `()` (confirmed by the maintainer)
 
 ### Increment 4: The link from a `ctx.use()` effect to its child
 

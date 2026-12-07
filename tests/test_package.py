@@ -26,6 +26,7 @@ PUBLIC_API = {
     "Deferred",
     "Disposer",
     "EffectHandle",
+    "EventOptions",
     "Fiber",
     "FiberState",
     "FramePumpScheduler",

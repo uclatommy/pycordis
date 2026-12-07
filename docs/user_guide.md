@@ -132,9 +132,9 @@ registered, and `fiber.error` holds the exception. The error does not reach the 
 siblings. The fiber does not load again until its component or configuration changes.
 
 An error in a listener of a notification event (`internal/plugin`, `internal/replace`,
-`internal/status`, `internal/service`, `internal/commit`, or `internal/dispatch`) does not
-stop the change that the event reports. pycordis logs the error with the logger of the
-listener's fiber, and calls the next listener.
+`internal/status`, `internal/service`, `internal/effect`, `internal/commit`, or
+`internal/dispatch`) does not stop the change that the event reports. pycordis logs the
+error with the logger of the listener's fiber, and calls the next listener.
 
 ### Configuration
 

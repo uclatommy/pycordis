@@ -11,6 +11,7 @@ from conftest import FakeClock, Recorder, event
 from pycordis.context import Context
 from pycordis.deferred import Deferred
 from pycordis.errors import Issue, ValidationError
+from pycordis.events import EventOptions
 from pycordis.fiber import Fiber, FiberState
 from pycordis.service import Service
 
@@ -211,6 +212,56 @@ def test_dispose_settles_a_fiber_to_disposed_in_one_sequence(
     assert fiber.uid is None
     assert fiber.state == FiberState.DISPOSED
     assert transitions == expected
+
+
+@pytest.mark.divergence("creation-dispose")
+@pytest.mark.contract("LIFE-CONFLUENT")
+@pytest.mark.contract("EFF-REVERT")
+@pytest.mark.parametrize("event_name", ["internal/plugin", "internal/status"])
+def test_a_dispose_during_creation_ends_the_fiber_before_use_returns(
+    root: Context, event_name: str
+) -> None:
+    ran: list[str] = []
+    reverted: list[str] = []
+    requests: list[Deferred[None]] = []
+
+    def component(ctx: Context, config: object) -> None:
+        ran.append("run")
+        ctx.effect(lambda: lambda: reverted.append("revert"), "demo")
+
+    def listen(fiber: Fiber, *rest: object) -> None:
+        if fiber.runtime is not None and fiber.runtime.callback is component:
+            if fiber.uid is not None and not requests:
+                requests.extend([fiber.dispose(), fiber.dispose()])
+
+    root.on(event_name, listen)
+    fiber = root.use(component)
+
+    assert fiber.state == FiberState.DISPOSED
+    assert fiber.uid is None
+    assert fiber not in root.fiber.children
+    assert fiber.get_effects() == []
+    assert reverted == ran
+    assert requests[0] is requests[1]
+    assert requests[0].done()
+    assert requests[0].result() is None
+
+
+def test_a_restart_from_a_plugin_listener_loads_the_fiber_once(root: Context) -> None:
+    ran: list[str] = []
+
+    def component(ctx: Context, config: object) -> None:
+        ran.append("run")
+
+    def listen(fiber: Fiber) -> None:
+        if fiber.uid is not None and fiber.state == FiberState.PENDING:
+            fiber.restart()
+
+    root.on("internal/plugin", listen)
+    fiber = root.use(component)
+
+    assert fiber.state == FiberState.ACTIVE
+    assert ran == ["run"]
 
 
 @pytest.mark.upstream("fiber.spec.ts::Fiber::restart wrapped fiber")
@@ -518,3 +569,507 @@ def test_a_host_reads_the_fiber_tree_the_failure_and_the_effect_labels(
 
     assert first not in outer.children
     assert len(outer.children) == 2
+
+
+type Labels = tuple[tuple[str, "Labels"], ...]
+
+
+def effect_labels(fiber: Fiber) -> Labels:
+    """Copy the labels of the effects of `fiber`, with their children, as tuples."""
+
+    def of(metas: list[Any]) -> Labels:
+        return tuple((meta.label, of(meta.children)) for meta in metas)
+
+    return of(fiber.get_effects())
+
+
+def watch_effects(root: Context) -> list[tuple[Fiber, Labels]]:
+    """Return a list that gets the fiber and the effects that each event reads.
+
+    The list is empty when this function returns: the listener hears the event of its
+    own registration.
+    """
+    reads: list[tuple[Fiber, Labels]] = []
+    root.on(
+        "internal/effect", lambda fiber: reads.append((fiber, effect_labels(fiber)))
+    )
+    reads.clear()
+    return reads
+
+
+type EffectCase = Callable[[Context, list[tuple[Fiber, Labels]]], Fiber]
+
+
+def case_late_effect_by_event(root: Context, reads: Any) -> Fiber:
+    def component(ctx: Context, config: object) -> None:
+        ctx.on("open", lambda: ctx.effect(lambda: None, "late"))
+
+    fiber = root.use(component)
+    reads.clear()
+    root.emit("open")
+    return fiber
+
+
+def case_early_call_of_a_handle(root: Context, reads: Any) -> Fiber:
+    handles: list[Any] = []
+
+    def component(ctx: Context, config: object) -> None:
+        handles.append(ctx.effect(lambda: None, "first"))
+        handles.append(ctx.effect(lambda: None, "second"))
+
+    fiber = root.use(component)
+    reads.clear()
+    handles[0]()
+    handles[0]()
+    return fiber
+
+
+def case_nested_sync_effect(root: Context, reads: Any) -> Fiber:
+    fiber = root.use(lambda ctx, config: None)
+    reads.clear()
+
+    def outer() -> Any:
+        return fiber.ctx.effect(lambda: None, "inner")
+
+    fiber.ctx.effect(outer, "outer")
+    return fiber
+
+
+def case_setup_that_raises_with_no_effect(root: Context, reads: Any) -> Fiber:
+    fiber = root.use(lambda ctx, config: None)
+    reads.clear()
+
+    def setup() -> None:
+        raise ValueError("setup")
+
+    with pytest.raises(ValueError, match="setup"):
+        fiber.ctx.effect(setup, "raises")
+    return fiber
+
+
+def case_setup_that_raises_after_an_effect(root: Context, reads: Any) -> Fiber:
+    fiber = root.use(lambda ctx, config: None)
+    reads.clear()
+
+    def setup() -> None:
+        fiber.ctx.effect(lambda: None, "left behind")
+        raise ValueError("setup")
+
+    with pytest.raises(ValueError, match="setup"):
+        fiber.ctx.effect(setup, "raises")
+    return fiber
+
+
+def case_async_setup_that_collects_a_child(root: Context, reads: Any) -> Fiber:
+    fiber = root.use(lambda ctx, config: None)
+    gate = Deferred[None]()
+    reads.clear()
+
+    async def setup() -> Any:
+        child = fiber.ctx.effect(lambda: None, "child")
+        await gate
+        return child
+
+    fiber.ctx.effect(setup, "outer")
+    gate.resolve(None)
+    return fiber
+
+
+def case_handle_called_while_the_setup_runs(root: Context, reads: Any) -> Fiber:
+    fiber = root.use(lambda ctx, config: None)
+    gate = Deferred[None]()
+
+    async def setup() -> None:
+        await gate
+
+    handle = fiber.ctx.effect(setup, "slow")
+    reads.clear()
+    handle()
+    assert reads == []  # the entry stays until the setup ends
+    gate.resolve(None)
+    return fiber
+
+
+def case_unload(root: Context, reads: Any) -> Fiber:
+    provide = root.provide("svc", 1)
+
+    def component(ctx: Context, config: object) -> None:
+        ctx.on("a", lambda: None)
+        ctx.on("b", lambda: None)
+
+    component.inject = ["svc"]  # type: ignore[attr-defined]
+    fiber = root.use(component)
+    reads.clear()
+    provide()
+    return fiber
+
+
+def case_restart(root: Context, reads: Any) -> Fiber:
+    def component(ctx: Context, config: object) -> None:
+        ctx.on("a", lambda: None)
+        ctx.on("b", lambda: None)
+
+    fiber = root.use(component)
+    reads.clear()
+    fiber.restart()
+    return fiber
+
+
+def case_dispose(root: Context, reads: Any) -> Fiber:
+    def component(ctx: Context, config: object) -> None:
+        ctx.on("a", lambda: None)
+        ctx.on("b", lambda: None)
+
+    fiber = root.use(component)
+    reads.clear()
+    fiber.dispose()
+    return fiber
+
+
+def case_use_and_dispose_on_the_parent(root: Context, reads: Any) -> Fiber:
+    reads.clear()
+    root.use(lambda ctx, config: None).dispose()
+    return root.fiber
+
+
+def case_component_that_registers_several_effects(root: Context, reads: Any) -> Fiber:
+    def component(ctx: Context, config: object) -> None:
+        ctx.on("a", lambda: None)
+        ctx.on("b", lambda: None)
+        ctx.on("c", lambda: None)
+
+    reads.clear()
+    return root.use(component)
+
+
+def case_async_component_that_returns_a_handle(root: Context, reads: Any) -> Fiber:
+    gate = Deferred[None]()
+
+    async def component(ctx: Context, config: object) -> Any:
+        handle = ctx.effect(lambda: None, "x")
+        await gate
+        return handle
+
+    reads.clear()
+    fiber = root.use(component)
+    gate.resolve(None)
+    return fiber
+
+
+def case_component_that_returns_a_plain_disposer(root: Context, reads: Any) -> Fiber:
+    reads.clear()
+    fiber = root.use(lambda ctx, config: lambda: None)
+    fiber.dispose()
+    return fiber
+
+
+def case_component_that_fails_after_an_effect(root: Context, reads: Any) -> Fiber:
+    def component(ctx: Context, config: object) -> None:
+        ctx.on("a", lambda: None)
+        raise ValueError("component")
+
+    reads.clear()
+    fiber = root.use(component)
+    assert fiber.state == FiberState.FAILED
+    return fiber
+
+
+def case_change_made_by_a_listener(root: Context, reads: Any) -> Fiber:
+    fiber = root.use(lambda ctx, config: None)
+    heard: list[Fiber] = []
+
+    def raises() -> None:
+        raise ValueError("setup")
+
+    def listener(source: Fiber) -> None:
+        # the effect gives a nested event, so the guard is set before the effect
+        if source is fiber and not heard:
+            heard.append(source)
+            # a batch of the listener that changes nothing gives no event
+            with pytest.raises(ValueError, match="setup"):
+                fiber.ctx.effect(raises, "raises")
+            fiber.ctx.effect(lambda: None, "from listener")
+
+    root.on("internal/effect", listener)
+    reads.clear()
+    fiber.ctx.effect(lambda: None, "first")
+    return fiber
+
+
+ON_A_B: Labels = (('ctx.on("a")', ()), ('ctx.on("b")', ()))
+LISTENER: tuple[str, Labels] = ('ctx.on("internal/effect")', ())
+
+EFFECT_CASES: list[tuple[EffectCase, list[Labels]]] = [
+    (case_late_effect_by_event, [(('ctx.on("open")', ()), ("late", ()))]),
+    (case_early_call_of_a_handle, [(("second", ()),)]),
+    (case_nested_sync_effect, [(("outer", (("inner", ()),)),)]),
+    (case_setup_that_raises_with_no_effect, []),
+    (case_setup_that_raises_after_an_effect, [(("left behind", ()),)]),
+    (
+        case_async_setup_that_collects_a_child,
+        [
+            (("outer", ()),),
+            (("outer", ()), ("child", ())),
+            (("outer", (("child", ()),)),),
+        ],
+    ),
+    (case_handle_called_while_the_setup_runs, [()]),
+    (case_unload, [()]),
+    (case_restart, [(), ON_A_B]),
+    (case_dispose, [()]),
+    (
+        case_use_and_dispose_on_the_parent,
+        [(LISTENER, ("ctx.use()", ())), (LISTENER,)],
+    ),
+    (
+        case_component_that_registers_several_effects,
+        [(('ctx.on("a")', ()), ('ctx.on("b")', ()), ('ctx.on("c")', ()))],
+    ),
+    (
+        case_async_component_that_returns_a_handle,
+        [(("x", ()),), (("x", ()), ("x", ()))],
+    ),
+    (case_component_that_returns_a_plain_disposer, []),
+    (case_component_that_fails_after_an_effect, [(('ctx.on("a")', ()),), ()]),
+    (
+        case_change_made_by_a_listener,
+        [(("first", ()),), (("first", ()), ("from listener", ()))],
+    ),
+]
+
+
+@pytest.mark.divergence("host-introspection")
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    EFFECT_CASES,
+    ids=[case.__name__.removeprefix("case_") for case, _ in EFFECT_CASES],
+)
+def test_every_change_of_the_effects_of_a_fiber_is_followed_by_one_event_that_reads_it(
+    root: Context, case: EffectCase, expected: list[Labels]
+) -> None:
+    reads = watch_effects(root)
+
+    fiber = case(root, reads)
+
+    heard = [labels for source, labels in reads if source is fiber]
+    assert heard == expected
+    if heard:
+        assert heard[-1] == effect_labels(fiber)
+
+
+@pytest.mark.divergence("host-introspection")
+def test_a_listener_hears_the_event_of_its_own_registration(root: Context) -> None:
+    reads: list[Labels] = []
+
+    root.on("internal/effect", lambda fiber: reads.append(effect_labels(fiber)))
+
+    assert reads == [(('ctx.on("internal/effect")', ()),)]
+
+
+@pytest.mark.divergence("host-introspection")
+def test_a_change_inside_a_handle_of_another_fiber_is_reported_on_its_maker(
+    root: Context,
+) -> None:
+    gate = Deferred[None]()
+    fiber = root.use(lambda ctx, config: None)
+    reads = watch_effects(root)
+
+    async def collect_child() -> Any:
+        await gate
+        yield root.effect(lambda: None, "child")
+
+    foreign = root.effect(collect_child, "foreign")
+    reads.clear()
+    fiber.ctx.effect(lambda: foreign, "holder")
+
+    assert [(source, labels) for source, labels in reads if source is fiber] == [
+        (fiber, (("holder", (("foreign", ()),)),))
+    ]
+    reads.clear()
+
+    gate.resolve(None)
+
+    assert {source for source, _ in reads} == {root.fiber}
+    assert effect_labels(fiber) == (("holder", (("foreign", (("child", ()),)),)),)
+
+
+type Unresolved = tuple[str, ...]
+
+
+def waiting(*names: str) -> SimpleNamespace:
+    """A component that injects `names`."""
+    return SimpleNamespace(
+        name="waiting", inject=list(names), apply=lambda ctx, cfg: None
+    )
+
+
+def watch_unresolved(
+    root: Context, target: list[Fiber]
+) -> list[tuple[str, Unresolved]]:
+    """Return a list that gets what each introspection event reads for `target[0]`.
+
+    `target` is empty until the case has the fiber. An event before that reads the
+    fiber from its argument, when it has one.
+    """
+    reads: list[tuple[str, Unresolved]] = []
+
+    def on_fiber(name: str) -> Callable[[Fiber], None]:
+        def listener(fiber: Fiber) -> None:
+            if not target or fiber is target[0]:
+                reads.append((name, fiber.unresolved))
+
+        return listener
+
+    def on_service(name: str, value: object) -> None:
+        if target:
+            reads.append(("service", target[0].unresolved))
+
+    root.on("internal/plugin", on_fiber("plugin"))
+    root.on("internal/replace", on_fiber("replace"))
+    root.on("internal/service", on_service, EventOptions(is_global=True))
+    return reads
+
+
+type UnresolvedCase = Callable[[Context, list[Fiber]], Fiber]
+
+
+class Checked(Service[Any]):
+    accepts = False
+
+    def __init__(self, ctx: Context, config: object = None) -> None:
+        super().__init__(ctx, "foo")
+
+    def cordis_check(self) -> bool:
+        return self.accepts
+
+
+def case_created_with_one_missing_service(root: Context, target: list[Fiber]) -> Fiber:
+    root.provide("a", 1)
+    fiber = root.use(waiting("a", "b"))
+    target.append(fiber)
+    return fiber
+
+
+def case_provider_that_check_rejects(root: Context, target: list[Fiber]) -> Fiber:
+    root.use(Checked)
+    fiber = root.use(waiting("foo"))
+    target.append(fiber)
+    return fiber
+
+
+def case_provider_appears(root: Context, target: list[Fiber]) -> Fiber:
+    fiber = root.use(waiting("foo"))
+    target.append(fiber)
+    root.provide("foo", 1)
+    return fiber
+
+
+def case_provider_goes(root: Context, target: list[Fiber]) -> Fiber:
+    remove = root.provide("foo", 1)
+    fiber = root.use(waiting("foo"))
+    target.append(fiber)
+    remove()
+    return fiber
+
+
+def case_provider_leaves_active(root: Context, target: list[Fiber]) -> Fiber:
+    provider = root.use(waiting("gate"))
+    provider.ctx.provide("foo", 1)
+    gate = root.provide("gate", 1)
+    fiber = root.use(waiting("foo"))
+    target.append(fiber)
+    gate()
+    return fiber
+
+
+def case_replace_to_a_new_inject(root: Context, target: list[Fiber]) -> Fiber:
+    old, new = waiting("a"), waiting("a", "b")
+    fiber = root.use(old)
+    target.append(fiber)
+    root.registry.replace(old, new)
+    return fiber
+
+
+def case_replace_to_a_provided_inject(root: Context, target: list[Fiber]) -> Fiber:
+    root.provide("b", 1)
+    old, new = waiting("a"), waiting("b")
+    fiber = root.use(old)
+    target.append(fiber)
+    root.registry.replace(old, new)
+    return fiber
+
+
+def case_disposed_fiber(root: Context, target: list[Fiber]) -> Fiber:
+    fiber = root.use(waiting("a"))
+    target.append(fiber)
+    fiber.dispose()
+    return fiber
+
+
+UNRESOLVED_CASES: list[tuple[UnresolvedCase, list[tuple[str, Unresolved]]]] = [
+    (case_created_with_one_missing_service, [("plugin", ("b",))]),
+    (case_provider_that_check_rejects, [("plugin", ("foo",))]),
+    (case_provider_appears, [("service", ())]),
+    (case_provider_goes, [("service", ("foo",))]),
+    (case_provider_leaves_active, [("service", ("foo",))]),
+    (case_replace_to_a_new_inject, [("replace", ("a", "b"))]),
+    (case_replace_to_a_provided_inject, [("replace", ())]),
+    (case_disposed_fiber, [("plugin", ())]),
+]
+
+
+@pytest.mark.divergence("host-introspection")
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    UNRESOLVED_CASES,
+    ids=[case.__name__.removeprefix("case_") for case, _ in UNRESOLVED_CASES],
+)
+def test_every_change_of_the_unresolved_services_is_followed_by_an_event_that_reads_it(
+    root: Context, case: UnresolvedCase, expected: list[tuple[str, Unresolved]]
+) -> None:
+    target: list[Fiber] = []
+    reads = watch_unresolved(root, target)
+
+    fiber = case(root, target)
+
+    assert reads[-len(expected) :] == expected
+    assert reads[-1][1] == fiber.unresolved
+
+
+@pytest.mark.divergence("host-introspection")
+def test_unresolved_is_empty_for_the_root_an_active_fiber_and_a_disposed_fiber(
+    root: Context,
+) -> None:
+    root.provide("foo", 1)
+    component = waiting("foo")
+    fiber = root.use(component)
+
+    assert fiber.state == FiberState.ACTIVE
+    assert (root.fiber.unresolved, fiber.unresolved) == ((), ())
+
+    root.registry.replace(component, waiting("foo", "bar"))
+    assert fiber.unresolved == ("bar",)
+
+    fiber.dispose()
+
+    assert fiber.state == FiberState.DISPOSED
+    assert fiber.unresolved == ()
+
+
+@pytest.mark.divergence("host-introspection")
+def test_a_global_listener_hears_a_provider_of_an_isolated_realm(root: Context) -> None:
+    isolated = root.isolate("foo")
+    fiber = isolated.use(waiting("foo"))
+    local: list[Unresolved] = []
+    everywhere: list[Unresolved] = []
+    root.on("internal/service", lambda name, value: local.append(fiber.unresolved))
+    root.on(
+        "internal/service",
+        lambda name, value: everywhere.append(fiber.unresolved),
+        EventOptions(is_global=True),
+    )
+
+    isolated.provide("foo", 1)
+
+    assert fiber.unresolved == ()
+    assert (local, everywhere) == ([], [()])

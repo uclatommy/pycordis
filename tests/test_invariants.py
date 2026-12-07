@@ -301,6 +301,7 @@ NOTIFICATIONS = (
     "internal/replace",
     "internal/status",
     "internal/service",
+    "internal/effect",
     "internal/commit",
     "internal/dispatch",
 )
@@ -321,6 +322,50 @@ def watch_notifications(root: Context, armed: bool) -> None:
             ctx.on(name, listener)  # type: ignore[arg-type]
 
     root.use(SimpleNamespace(name="watcher", inject=[], apply=apply))
+
+
+def effect_labels(fiber: Fiber) -> tuple[str, ...]:
+    return tuple(effect.label for effect in fiber.get_effects())
+
+
+def watch_effects(root: Context) -> dict[Fiber, tuple[str, ...]]:
+    """Start a plugin `watcher` that records what the last `internal/effect` read.
+
+    The root pushes the `ctx.use()` entry of the watcher before the watcher has a
+    listener, so the watcher records the list of the root when it registers one.
+    """
+    last: dict[Fiber, tuple[str, ...]] = {}
+
+    def apply(ctx: Context, config: object) -> None:
+        def listener(fiber: Fiber) -> None:
+            last[fiber] = effect_labels(fiber)
+
+        ctx.on("internal/effect", listener)
+        last[root.fiber] = effect_labels(root.fiber)
+
+    root.use(SimpleNamespace(name="watcher", inject=[], apply=apply))
+    return last
+
+
+def live_fibers(fiber: Fiber) -> list[Fiber]:
+    return [fiber, *(item for child in fiber.children for item in live_fibers(child))]
+
+
+@pytest.mark.divergence("host-introspection")
+@pytest.mark.parametrize("seed", SEEDS)
+def test_the_last_effect_event_of_each_fiber_read_its_current_effects(
+    seed: int,
+) -> None:
+    rng = random.Random(seed)
+    root, pump, probe = new_root()
+    last = watch_effects(root)
+    settle(pump, seed)
+    slots = build_pool(probe)
+
+    run_schedule(root, pump, slots, random_ops(rng, slots, OPS), rng, seed)
+
+    for fiber in live_fibers(root.fiber):
+        assert last.get(fiber, ()) == effect_labels(fiber), f"seed {seed}: {fiber.name}"
 
 
 @pytest.mark.contract("LIFE-PROGRESS")
@@ -392,6 +437,7 @@ def test_a_provider_never_reverts_under_an_installed_dependent(seed: int) -> Non
 
 
 @pytest.mark.contract("LIFE-PROGRESS")
+@pytest.mark.divergence("host-introspection")
 @pytest.mark.parametrize("driver", ["steps", "budget"])
 @pytest.mark.parametrize("seed", SEEDS)
 def test_every_schedule_reaches_quiescence_with_each_fiber_in_its_right_state(
@@ -423,6 +469,9 @@ def test_every_schedule_reaches_quiescence_with_each_fiber_in_its_right_state(
         )
         expected = FiberState.ACTIVE if ready else FiberState.PENDING
         assert slot.fiber.state == expected, f"seed {seed}: {slot.name}"
+        assert bool(slot.fiber.unresolved) == (expected == FiberState.PENDING), (
+            f"seed {seed}: {slot.name}"
+        )
 
 
 @pytest.mark.contract("LIFE-CONFLUENT")

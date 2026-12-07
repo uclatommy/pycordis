@@ -82,7 +82,8 @@ class FiberState(IntEnum):
             new config.
         DISPOSED: The fiber is disposed and never runs again. The state applies at
             once; the `Deferred` that `Fiber.dispose` returns resolves when the
-            effects are reverted.
+            effects are reverted. A `dispose` during the creation of the fiber takes
+            effect when the creation ends, before `Context.use` returns.
         UNLOADING: The fiber reverts its effects, because a service that it injects
             changed or went away, or because its setup failed. Next it goes to
             `LOADING` when every service has a provider again, else to `PENDING` or
@@ -313,6 +314,81 @@ class EffectHandle:
             return self._dispose()
 
 
+class _EffectList:
+    """The top-level effect list of one fiber, and the owner of its change signal.
+
+    Every write to the list and every collect into the `children` of an effect goes
+    through this object, so no change of `Fiber.get_effects` happens without a report.
+    A report is one call of `report`, which emits `internal/effect` for the fiber.
+    Inside a batch (`with` the list) a change only marks the list, and the outermost
+    batch reports once when it closes, also when it closes through an exception. The
+    mark is cleared before the report, so a change that a listener makes gives its own
+    report. A change counts when it writes an `EffectHandle`: a plain disposer is not
+    in `Fiber.get_effects`.
+    """
+
+    def __init__(self, report: Callable[[], None]) -> None:
+        self._items = DisposableList[Disposer]()
+        self._report = report
+        self._depth = 0
+        self._dirty = False
+
+    def __iter__(self) -> Iterator[Disposer]:
+        return iter(self._items)
+
+    def __enter__(self) -> Self:
+        self._depth += 1
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._depth -= 1
+        if self._depth == 0 and self._dirty:
+            self._dirty = False
+            self._report()
+
+    def push(self, value: Disposer) -> Callable[[], None]:
+        """Add `value` after the other entries.
+
+        Returns:
+            A function that removes the entry. It reports a change only when it
+            removes an `EffectHandle`, so a call after `clear` reports nothing.
+        """
+        remove = self._items.push(value)
+        counted = isinstance(value, EffectHandle)
+        self._changed(counted)
+
+        def revert() -> None:
+            before = len(self._items)
+            remove()
+            self._changed(counted and len(self._items) < before)
+
+        return revert
+
+    def collect(self, meta: EffectMeta, inverse: Disposer) -> None:
+        """Move `inverse` from this list into the `children` of `meta`.
+
+        An inverse that is not an `EffectHandle` only leaves the list.
+        """
+        self._items.delete(inverse)
+        if isinstance(inverse, EffectHandle):
+            meta.children.append(inverse.meta)
+            self._changed(True)
+
+    def clear(self) -> list[Disposer]:
+        """Remove every entry, and return them in iteration order."""
+        values = self._items.clear()
+        self._changed(any(isinstance(value, EffectHandle) for value in values))
+        return values
+
+    def _changed(self, counted: bool) -> None:
+        if not counted:
+            return
+        if self._depth:
+            self._dirty = True
+        else:
+            self._report()
+
+
 class Fiber:
     """A unit of work that owns effects and reverts them when it ends.
 
@@ -367,11 +443,12 @@ class Fiber:
         self._revision = 0
         self._inertia: Deferred[None] | None = None
         self._reverting = False
-        self._disposables = DisposableList[Disposer]()
+        self._effects = _EffectList(self._report_effects)
         self.update_hooks = DisposableList[Callable[..., Any]]()
         self._store: dict[str, Impl] = {}
         self._children: dict[Fiber, None] = {}
         self._handle: EffectHandle | None = None
+        self._dispose_request: Deferred[None] | None = None
         self._release: Callable[[], None] | None = None
         if runtime is None:
             self._uid: int | None = 0
@@ -381,25 +458,35 @@ class Fiber:
             self._runner = _Runner(
                 execute=lambda: None,
                 epoch="0",
-                collect=self._disposables.push,
+                collect=self._effects.push,
                 call_site=CallSite(()),
             )
             return
         self._uid = parent._registry.next_uid()
         self._state = FiberState.PENDING
+        self._error = self._rejection()
         self.ctx = parent.bind_fiber(self)
         self._runner = _Runner(
             execute=self._apply,
             epoch=INACTIVE,
-            collect=self._disposables.push,
+            collect=self._effects.push,
             call_site=call_site if call_site is not None else CallSite(()),
         )
-        self.ctx.emit("internal/plugin", self)
+        # the providers are resolved before the first event, so a listener reads the
+        # `unresolved` names of the new fiber
         for name in self.inject:
             self._check_impl(name)
-        self._handle = parent._fiber.effect(
-            self._attach, "ctx.use()", call_site=call_site
-        )
+        self.ctx.emit("internal/plugin", self)
+        try:
+            self._handle = parent._fiber.effect(
+                self._attach, "ctx.use()", call_site=call_site
+            )
+        except BaseException as error:
+            if self._dispose_request is not None:
+                self._dispose_request.reject(error)
+            raise
+        if self._dispose_request is not None:
+            self._forward(self._handle(), self._dispose_request)
 
     @property
     def uid(self) -> int | None:
@@ -434,6 +521,35 @@ class Fiber:
         return self._error
 
     @property
+    def unresolved(self) -> tuple[str, ...]:
+        """The services that the fiber waits for, in the order of `inject`.
+
+        A name is in the tuple when the fiber has no accepted provider for it: no
+        provider is `ACTIVE` in the realm of the name, or the `check` of the provider
+        rejects the fiber. The tuple is empty for the root fiber, for a disposed fiber,
+        and for an `ACTIVE` fiber, because a fiber is `ACTIVE` only when every name has
+        a provider. A `PENDING`, `LOADING`, `UNLOADING`, or `FAILED` fiber can have
+        names in it. The tuple is a snapshot.
+
+        An `internal/plugin` event reports a new fiber and a disposed fiber, an
+        `internal/replace` event reports a new component, and an `internal/service`
+        event reports a provider that appears, goes, or changes state. A listener of
+        one of these events reads the new tuple. `internal/service` reaches only a
+        listener whose context uses the realm of the name, so a host that watches every
+        realm registers with `EventOptions(is_global=True)`.
+
+        Examples:
+            ```python
+            >>> fiber = root.use(SimpleNamespace(name="app", inject=["db"], apply=run))
+            >>> fiber.unresolved
+            ('db',)
+            ```
+        """
+        if self._uid is None:
+            return ()
+        return tuple(name for name in self.inject if name not in self._store)
+
+    @property
     def name(self) -> str:
         """The name of the fiber.
 
@@ -466,9 +582,13 @@ class Fiber:
         """Return the metadata of the effects of this fiber, in registration order.
 
         An effect that another effect collected is a child of that effect, not an
-        entry of this list.
+        entry of this list. The `internal/effect` event reports each change of the
+        result, and a listener reads the new result from this method.
         """
-        return [d.meta for d in self._disposables if isinstance(d, EffectHandle)]
+        return [d.meta for d in self._effects if isinstance(d, EffectHandle)]
+
+    def _report_effects(self) -> None:
+        self.ctx.emit("internal/effect", self)
 
     @owner_thread("_scheduler")
     def effect(
@@ -510,9 +630,7 @@ class Fiber:
 
         def collect(inverse: Disposer) -> None:
             inverses.append(inverse)
-            self._disposables.delete(inverse)
-            if isinstance(inverse, EffectHandle):
-                meta.children.append(inverse.meta)
+            self._effects.collect(meta, inverse)
 
         def dispose() -> Deferred[None] | None:
             pending: Deferred[None] | None = None
@@ -529,7 +647,7 @@ class Fiber:
             return pending
 
         runner = _Runner(execute, True, collect, site, label)
-        with scheduler.call():
+        with scheduler.call(), self._effects:
             try:
                 task = self._execute(runner)
             except BaseException:
@@ -538,7 +656,7 @@ class Fiber:
             if task is not None:
                 self._revert_on_failure(task, dispose, label)
             handle = EffectHandle(scheduler, meta, runner, dispose, task, self)
-            inverses.append(self._disposables.push(handle))
+            inverses.append(self._effects.push(handle))
         if self._reverting and self._uid == 0:
             # EFF-REVERT, root-late-effect: this effect outlives the disposal that is
             # running.
@@ -589,6 +707,8 @@ class Fiber:
 
         A fiber that is not loaded (it waits for a service, or it failed) skips the
         listeners and restarts at once. A failed fiber loads again with the new config.
+        A fiber that a restriction rejects (see `restrict`) stays `FAILED` with the
+        rejection as its error, and its component never runs.
 
         Several updates while a load or unload runs end in one load with the latest
         config, and each returned `Deferred` resolves when that load ends.
@@ -623,7 +743,7 @@ class Fiber:
             if not no_save:
                 self.ctx.emit("internal/commit", self, config)
             self.config = config
-            self._error = None
+            self._error = self._rejection()
             if not loaded:
                 return self.restart()
             result = self.ctx.waterfall("internal/update", self, resolved, self.restart)
@@ -640,13 +760,39 @@ class Fiber:
         The fiber goes to `DISPOSED`, and its child fibers end with it. A second call
         does nothing. On the root fiber, `dispose` is `restart`: the root stays in use.
 
+        A call while `Context.use` is still creating the fiber (from an
+        `internal/plugin` or `internal/status` listener, or from an `internal/effect`
+        listener of the parent) takes effect when the creation ends, before `use`
+        returns. A second call in that window returns the same `Deferred`.
+
         Returns:
             A `Deferred` that resolves when the unload has finished.
         """
-        if self._handle is None:
+        if self.runtime is None:
             return self.restart()
+        if self._handle is None:
+            if self._dispose_request is None:
+                self._dispose_request = Deferred[None]()
+            return self._dispose_request
         result = self._handle()
         return Deferred.resolved(None) if result is None else result
+
+    @staticmethod
+    def _forward(result: Deferred[None] | None, target: Deferred[None]) -> None:
+        """Complete `target` with `result`, or with `None` when there is no result."""
+        if result is None:
+            target.resolve(None)
+            return
+
+        def complete(source: Deferred[None]) -> None:
+            try:
+                source.result()
+            except BaseException as error:
+                target.reject(error)
+            else:
+                target.resolve(None)
+
+        result.add_done_callback(complete)
 
     async def _restarted(self) -> None:
         await self._settle()
@@ -661,36 +807,38 @@ class Fiber:
     def _execute(self, runner: _Runner) -> Deferred[None] | None:
         epoch = runner.epoch
         scheduler = self._scheduler
-        try:
-            effect = runner.execute()
-            if effect is None:
-                return None
-            if callable(effect):
-                runner.collect(effect)
-            elif inspect.iscoroutine(effect):
-                return spawn(
-                    scheduler,
-                    _noted(runner.call_site, _run_coroutine(runner, effect)),
-                    fiber=self,
-                    label=runner.label,
-                )
-            elif isinstance(effect, Iterator):
-                _run_iterator(runner, effect)
-            elif isinstance(effect, AsyncIterator):
-                return spawn(
-                    scheduler,
-                    _noted(
-                        runner.call_site, _run_async_iterator(runner, effect, epoch)
-                    ),
-                    fiber=self,
-                    label=runner.label,
-                )
-            else:
-                raise TypeError("Invalid effect")
-        except Exception as error:
-            runner.call_site.annotate(error, "Effect created at")
-            raise
-        return None
+        # one report for all the effects that this setup registers
+        with self._effects:
+            try:
+                effect = runner.execute()
+                if effect is None:
+                    return None
+                if callable(effect):
+                    runner.collect(effect)
+                elif inspect.iscoroutine(effect):
+                    return spawn(
+                        scheduler,
+                        _noted(runner.call_site, _run_coroutine(runner, effect)),
+                        fiber=self,
+                        label=runner.label,
+                    )
+                elif isinstance(effect, Iterator):
+                    _run_iterator(runner, effect)
+                elif isinstance(effect, AsyncIterator):
+                    return spawn(
+                        scheduler,
+                        _noted(
+                            runner.call_site, _run_async_iterator(runner, effect, epoch)
+                        ),
+                        fiber=self,
+                        label=runner.label,
+                    )
+                else:
+                    raise TypeError("Invalid effect")
+            except Exception as error:
+                runner.call_site.annotate(error, "Effect created at")
+                raise
+            return None
 
     def _revert_on_failure(
         self,
@@ -756,29 +904,54 @@ class Fiber:
         assert self.runtime is not None
         self.runtime.fibers.push(self)
         self.parent._fiber._children[self] = None
+        error = self._error
         try:
-            self._check_inject()
-            self._refresh()
-        except Exception as error:
+            if error is None:
+                self._refresh()
+        except Exception as failure:
+            error = failure
+        if error is not None:
             self._fail(error)
         return self._leave
 
-    def _check_inject(self) -> None:
-        """Raise if a restriction on `self.parent` rejects one of `self.inject`.
+    def _rejection(self) -> CordisError | None:
+        """Return the error for a restriction on `self.parent` that rejects `inject`.
 
         `self.parent` is the context that created the fiber, which is the use site
-        for inject (see `restrict`).
+        for inject (see `restrict`). This method owns the rule. Every place that
+        changes `inject` or clears the error stores its result in `_error` before
+        any listener or load can run, so `_set_epoch` never loads a rejected fiber.
         """
         for name in self.inject:
             rule = self.parent._rejecting(name)
             if rule is not None:
-                raise CordisError(f'cannot inject "{name}": {rule}')
+                return CordisError(f'cannot inject "{name}": {rule}')
+        return None
 
     def _fail(self, error: BaseException) -> None:
-        """Record `error` as the reason the fiber cannot run, and report `FAILED`."""
+        """Record `error` as the reason the fiber cannot run, and report `FAILED`.
+
+        A fiber that holds a load unloads it first, so a `FAILED` fiber holds no
+        effects: the state is `UNLOADING` until the unload ends.
+        """
         self.logger.error("error while loading", exc_info=error)
         self._error = error
-        self._update_state(lambda: None)
+        self._update_state(self._abandon)
+
+    def _abandon(self) -> FiberState | None:
+        """Target no load, and unload the effects that a load holds.
+
+        `_set_epoch` leaves a fiber that has an error alone, so this method starts the
+        unload that `_set_epoch` starts for a fiber without one. A running load or
+        unload ends in the unload, and the state stays what it is until then.
+        """
+        if self._runner.epoch == INACTIVE:
+            return None
+        self._runner.epoch = INACTIVE
+        if self._inertia is not None:
+            return self._state
+        self._inertia = start(self._scheduler, self._unload(), fiber=self)
+        return FiberState.UNLOADING
 
     def _leave(self) -> Deferred[None]:
         with self._scheduler.call():
@@ -856,15 +1029,13 @@ class Fiber:
             runtime.fibers.push(self)
             self.runtime = runtime
         self.inject = inject
-        self.ctx.emit("internal/replace", self)
+        self._error = self._rejection()
         self._store = {}
         for name in self.inject:
             self._check_impl(name)
-        self._error = None
-        try:
-            self._check_inject()
-        except Exception as error:
-            self._fail(error)
+        self.ctx.emit("internal/replace", self)
+        if self._error is not None:
+            self._fail(self._error)
             return
         self._revision += 1
         self._refresh()
@@ -941,7 +1112,7 @@ class Fiber:
         # ends. Disposers start in reverse registration order. A disposer that
         # returns a `Deferred` finishes concurrently with the others, and an error
         # does not stop the others.
-        disposers = self._disposables.clear()
+        disposers = self._effects.clear()
         disposers.reverse()
         self._reverting = True
         await _hop()
@@ -1049,10 +1220,10 @@ class FiberView:
 
     `Context.use`, `inject`, and `fiber` give a view in place of a `Fiber` in a
     restricted context. The view gives only `name`, `uid`, `state`, `error`,
-    `children`, and `get_effects()`; every other public name raises `CordisError`, so
-    a public attribute that `Fiber` gains later stays hidden. The view gives no `ctx`,
-    `parent`, `committed`, or `runtime`. A write or delete of any attribute raises
-    `CordisError`.
+    `unresolved`, `children`, and `get_effects()`; every other public name raises
+    `CordisError`, so a public attribute that `Fiber` gains later stays hidden. The view
+    gives no `ctx`, `parent`, `committed`, or `runtime`. A write or delete of any
+    attribute raises `CordisError`.
 
     `dispose`, `restart`, and `update` work only on a fiber that the component owns:
     a fiber that the component created, or a descendant of one (see `owns`). On any
@@ -1133,6 +1304,11 @@ class FiberView:
     def error(self) -> BaseException | None:
         """The error that failed the fiber, or `None`."""
         return self._target.error
+
+    @property
+    def unresolved(self) -> tuple[str, ...]:
+        """The services that the fiber waits for, as `Fiber.unresolved` gives them."""
+        return self._target.unresolved
 
     @property
     def name(self) -> str:
