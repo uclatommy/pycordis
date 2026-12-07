@@ -333,11 +333,14 @@ conformance/ledger.toml  # Fiber.constructor, Fiber.update, Fiber.effect, Fiber.
   `EffectMeta.cordis_expose`, and the
   export of `EventOptions` from `pycordis` (the type of an argument of `Context.on`, which
   `pycordis` does not export, and which a host needs for a global `internal/service`
-  listener).
+  listener). `EffectMeta` and `FiberView` are also exported, because a host that types its
+  status view needs the record of `Fiber.get_effects()` and the type of `EffectMeta.fiber`.
+- `copy.copy` and `copy.deepcopy` of a `Fiber` give the same fiber, so a host can take a
+  deep copy of `get_effects()` as a snapshot. A pickled `EffectMeta` has `fiber=None`.
 - The change adds to the public API and breaks nothing: a patch increment. The two fixes make
   `dispose` and `restrict` do what their docstrings already state, so they are not breaking
-  changes. `Fiber.update` on a fiber that a restriction rejects now leaves it `FAILED`, and its
-  `Deferred` rejects with the rejection.
+  changes. `Fiber.update` and `Fiber.restart` on a fiber that a restriction rejects leave it
+  `FAILED`, and their `Deferred` rejects with the rejection.
 - The change is one spec with increments, so it starts on `feature/introspection-signals` from
   `develop`.
 - After the merge, close #34 with a comment that answers both requests of its second comment.

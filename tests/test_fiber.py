@@ -1,6 +1,9 @@
 """Fiber lifecycle: inertia, failure, disposal states, and config validation on load."""
 
+import copy
+import dataclasses
 import logging
+import pickle
 from collections.abc import Callable, Coroutine
 from types import SimpleNamespace
 from typing import Any
@@ -765,6 +768,23 @@ def case_async_component_that_returns_a_handle(root: Context, reads: Any) -> Fib
     return fiber
 
 
+def case_async_component_that_registers_effects_after_an_await(
+    root: Context, reads: Any
+) -> Fiber:
+    gate = Deferred[None]()
+
+    async def component(ctx: Context, config: object) -> None:
+        ctx.on("a", lambda: None)
+        await gate
+        ctx.on("b", lambda: None)
+        ctx.on("c", lambda: None)
+
+    reads.clear()
+    fiber = root.use(component)
+    gate.resolve(None)
+    return fiber
+
+
 def case_component_that_returns_a_plain_disposer(root: Context, reads: Any) -> Fiber:
     reads.clear()
     fiber = root.use(lambda ctx, config: lambda: None)
@@ -837,6 +857,10 @@ EFFECT_CASES: list[tuple[EffectCase, list[Labels]]] = [
     (
         case_async_component_that_returns_a_handle,
         [(("x", ()),), (("x", ()), ("x", ()))],
+    ),
+    (
+        case_async_component_that_registers_effects_after_an_await,
+        [(('ctx.on("a")', ()),), ON_A_B, (*ON_A_B, ('ctx.on("c")', ()))],
     ),
     (case_component_that_returns_a_plain_disposer, []),
     (case_component_that_fails_after_an_effect, [(('ctx.on("a")', ()),), ()]),
@@ -1123,3 +1147,53 @@ def test_the_child_link_does_not_change_the_equality_the_repr_or_the_constructor
     assert EffectMeta("x", []).fiber is None
     with pytest.raises(TypeError):
         EffectMeta("x", [], root.fiber)  # type: ignore[misc]
+
+
+@pytest.mark.divergence("host-introspection")
+@pytest.mark.parametrize(
+    "duplicate",
+    [
+        copy.copy,
+        copy.deepcopy,
+        lambda fiber: dataclasses.asdict(EffectMeta("x", fiber=fiber))["fiber"],
+    ],
+    ids=["copy", "deepcopy", "asdict"],
+)
+def test_a_copy_of_a_fiber_is_the_same_fiber(
+    root: Context, duplicate: Callable[[Fiber], Fiber]
+) -> None:
+    fiber = root.use(lambda ctx, config: None)
+
+    assert duplicate(fiber) is fiber
+
+
+@pytest.mark.divergence("host-introspection")
+@pytest.mark.parametrize(
+    ("duplicate", "keeps_fiber", "deep"),
+    [
+        (copy.copy, True, False),
+        (copy.deepcopy, True, True),
+        (lambda meta: pickle.loads(pickle.dumps(meta)), False, True),
+    ],
+    ids=["copy", "deepcopy", "pickle"],
+)
+def test_a_copied_record_names_the_same_fiber_and_a_pickled_record_names_none(
+    root: Context,
+    duplicate: Callable[[EffectMeta], EffectMeta],
+    keeps_fiber: bool,
+    deep: bool,
+) -> None:
+    def parent(ctx: Context, config: object) -> None:
+        ctx.effect(lambda: ctx.effect(lambda: None, "inner"), "outer")
+        ctx.use(lambda ctx, config: None)
+
+    effects = root.use(parent).get_effects()
+
+    copies = [duplicate(meta) for meta in effects]
+
+    assert copies == effects
+    assert [meta.fiber for meta in copies] == [
+        meta.fiber if keeps_fiber else None for meta in effects
+    ]
+    assert effects[-1].fiber is not None
+    assert (copies[0].children is not effects[0].children) == deep

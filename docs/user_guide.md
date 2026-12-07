@@ -221,13 +221,18 @@ A listener of these events can follow these rules:
   fiber as the first argument. `internal/service` gives the service name and its new value.
 - `internal/service` reaches only a listener whose context uses the same realm of the
   name. A host that watches every realm registers with `EventOptions(is_global=True)`.
-- `internal/effect` fires once for each setup, each `apply` of a component, and each unload,
-  so one event can cover many changes. An event can also come with no net change. Do not
+- `internal/effect` fires once for the synchronous part of each setup and of each `apply`
+  of a component, and once for each unload, so one event can cover many changes. An async
+  setup or `apply` gives one more event for each change that it makes after an `await`, so
+  do not count events to count loads. An event can also come with no net change. Do not
   assume that the result differs; mark the fiber as changed and read it again later.
 - A listener that `ctx.on` registers gets the event of its own registration.
 - A listener must not add an effect to the fiber of an `internal/effect` event for each
   call, because each effect gives a new event.
 - An `EffectMeta` keeps its fiber alive. A host that stores old metas also keeps the disposed
+  fibers.
+- A collect changes the `children` of an `EffectMeta` in place. To keep a snapshot for a
+  later comparison, store `copy.deepcopy(fiber.get_effects())`. The copy refers to the same
   fibers.
 - A change inside an effect handle that the context of another fiber made is reported on
   that other fiber.

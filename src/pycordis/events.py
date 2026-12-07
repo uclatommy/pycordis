@@ -86,10 +86,12 @@ fiber, the root fiber too, emits it. These rules apply:
 
 - A change of the top-level list gives one event: an effect that is added, an effect
   that is reverted, an effect that another effect collects, and a child that an effect
-  collects. The setup of one effect, or the `apply` of one component, gives one event
-  for all the effects that it registers. An unload of a fiber that has effects gives one
-  event, and the listener reads an empty list. A `ctx.use` and the disposal of the
-  fiber that it made each give one event on the parent fiber.
+  collects. The synchronous part of the setup of one effect, or of the `apply` of one
+  component, gives one event for all the effects that it registers. An async setup or
+  `apply` gives one more event for each change that it makes after an `await`. An
+  unload of a fiber that has effects gives one event, and the listener reads an empty
+  list. A `ctx.use` and the disposal of the fiber that it made each give one event on
+  the parent fiber.
 - The event can come with no net change: a setup that yields a child and then raises
   gives one event, and the result is the same as before. Do not assume that the result
   differs.

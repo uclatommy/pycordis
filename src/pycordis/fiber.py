@@ -19,6 +19,7 @@ component's fiber, and ends before its parent. Start with `Fiber.effect` (throug
 `Context.effect`), `EffectHandle`, and `FiberState`.
 """
 
+import copy
 import inspect
 import logging
 from collections.abc import (
@@ -113,6 +114,12 @@ class EffectMeta:
     A record keeps its `fiber` alive, so a host that keeps an old record also keeps the
     disposed fiber that it names.
 
+    A copy of a record, from `copy.copy` or `copy.deepcopy`, names the same `fiber`.
+    Use `copy.deepcopy(fiber.get_effects())` to keep a snapshot that later changes of
+    `children` do not reach. A pickled record keeps `label` and `children`, and its
+    `fiber` is `None`, because a fiber exists only in the process that runs it. The
+    unpickled record is equal to the original.
+
     A restricted component (see `restrict`) never reads a real `Fiber` from a record:
     a record that crosses the boundary to it, and a record from
     `FiberView.get_effects`, is a copy whose `fiber` is a `FiberView`, at every depth of
@@ -131,6 +138,19 @@ class EffectMeta:
     fiber: "Fiber | FiberView | None" = field(
         default=None, kw_only=True, compare=False, repr=False
     )
+
+    # `copy` reads `__reduce__` too, so the copy hooks keep `fiber` that pickling drops.
+    def __copy__(self) -> "EffectMeta":
+        return EffectMeta(self.label, self.children, fiber=self.fiber)
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "EffectMeta":
+        result = EffectMeta(self.label, fiber=self.fiber)
+        memo[id(self)] = result
+        result.children = copy.deepcopy(self.children, memo)
+        return result
+
+    def __reduce__(self) -> tuple[type["EffectMeta"], tuple[str, list["EffectMeta"]]]:
+        return EffectMeta, (self.label, self.children)
 
     def cordis_expose(self, receiver: "Context") -> "EffectMeta":
         """Return the copy of this record for the component of `receiver`.
@@ -441,6 +461,10 @@ class Fiber:
     The root fiber is always `ACTIVE`, and `dispose` on it reverts every effect of the
     root and leaves the root in use.
 
+    A fiber is an identity, not a value: `copy.copy` and `copy.deepcopy` of a fiber
+    give the same fiber. A deep copy of a structure that holds fibers, such as the
+    result of `get_effects`, names the same fibers.
+
     Call fiber methods on the owner thread of the root context. A call from another
     thread raises `CordisError("WRONG_THREAD")`.
 
@@ -726,6 +750,12 @@ class Fiber:
 
     def __await__(self) -> Generator[Deferred[Self], None, Self]:
         return self.wait().__await__()
+
+    def __copy__(self) -> Self:
+        return self  # a fiber is an identity, not a value
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Self:
+        return self
 
     @owner_thread("_scheduler")
     def restart(self) -> Deferred[None]:
